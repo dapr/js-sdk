@@ -58,6 +58,24 @@ enum OrderingFailurePolicy {
     ORDERING_FAILURE_POLICY_CANCEL = 2;
 }
 
+// PriorityLevel ranks a workflow's work against other waiting work. A higher
+// value is served first. Unspecified is the same as unset: the host picks.
+enum PriorityLevel {
+    PRIORITY_LEVEL_UNSPECIFIED = 0;
+    PRIORITY_LEVEL_BACKGROUND = 1;
+    PRIORITY_LEVEL_LOW = 2;
+    PRIORITY_LEVEL_NORMAL = 3;
+    PRIORITY_LEVEL_HIGH = 4;
+    PRIORITY_LEVEL_CRITICAL = 5;
+}
+
+// Priority orders a workflow's work against other waiting work.
+message Priority {
+    optional PriorityLevel priorityLevel = 1;
+    // fairnessWeight is 1 to 1000.
+    optional uint32 fairnessWeight = 2;
+}
+
 message TaskRouter {
     string sourceAppID = 1;
     optional string targetAppID = 2;
@@ -139,6 +157,12 @@ enum HistoryPropagationScope {
     // chain. Any propagated history this workflow received from its
     // parent is forwarded to the child.
     HISTORY_PROPAGATION_SCOPE_LINEAGE = 2;
+    // Propagate only the caller's ExecutionStarted event: its name, input,
+    // instance and tags, without the events that followed it or any
+    // ancestral history. Use it when the child needs to know which run
+    // called it but not what that run has done. An engine that predates
+    // this value sends OWN_HISTORY instead.
+    HISTORY_PROPAGATION_SCOPE_START_EVENT_ONLY = 3;
 }
 
 message WorkflowState {

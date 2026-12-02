@@ -48,6 +48,31 @@ export declare type WorkflowOrdering = Message<"WorkflowOrdering"> & {
 export declare const WorkflowOrderingSchema: GenMessage<WorkflowOrdering>;
 
 /**
+ * Priority orders a workflow's work against other waiting work.
+ *
+ * @generated from message Priority
+ */
+export declare type Priority = Message<"Priority"> & {
+  /**
+   * @generated from field: optional PriorityLevel priorityLevel = 1;
+   */
+  priorityLevel?: PriorityLevel | undefined;
+
+  /**
+   * fairnessWeight is 1 to 1000.
+   *
+   * @generated from field: optional uint32 fairnessWeight = 2;
+   */
+  fairnessWeight?: number | undefined;
+};
+
+/**
+ * Describes the message Priority.
+ * Use `create(PrioritySchema)` to create a new message.
+ */
+export declare const PrioritySchema: GenMessage<Priority>;
+
+/**
  * @generated from message TaskRouter
  */
 export declare type TaskRouter = Message<"TaskRouter"> & {
@@ -491,6 +516,49 @@ export enum OrderingFailurePolicy {
 export declare const OrderingFailurePolicySchema: GenEnum<OrderingFailurePolicy>;
 
 /**
+ * PriorityLevel ranks a workflow's work against other waiting work. A higher
+ * value is served first. Unspecified is the same as unset: the host picks.
+ *
+ * @generated from enum PriorityLevel
+ */
+export enum PriorityLevel {
+  /**
+   * @generated from enum value: PRIORITY_LEVEL_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: PRIORITY_LEVEL_BACKGROUND = 1;
+   */
+  BACKGROUND = 1,
+
+  /**
+   * @generated from enum value: PRIORITY_LEVEL_LOW = 2;
+   */
+  LOW = 2,
+
+  /**
+   * @generated from enum value: PRIORITY_LEVEL_NORMAL = 3;
+   */
+  NORMAL = 3,
+
+  /**
+   * @generated from enum value: PRIORITY_LEVEL_HIGH = 4;
+   */
+  HIGH = 4,
+
+  /**
+   * @generated from enum value: PRIORITY_LEVEL_CRITICAL = 5;
+   */
+  CRITICAL = 5,
+}
+
+/**
+ * Describes the enum PriorityLevel.
+ */
+export declare const PriorityLevelSchema: GenEnum<PriorityLevel>;
+
+/**
  * HistoryPropagationScope controls how history is propagated to a child
  * workflow or activity
  *
@@ -521,6 +589,17 @@ export enum HistoryPropagationScope {
    * @generated from enum value: HISTORY_PROPAGATION_SCOPE_LINEAGE = 2;
    */
   LINEAGE = 2,
+
+  /**
+   * Propagate only the caller's ExecutionStarted event: its name, input,
+   * instance and tags, without the events that followed it or any
+   * ancestral history. Use it when the child needs to know which run
+   * called it but not what that run has done. An engine that predates
+   * this value sends OWN_HISTORY instead.
+   *
+   * @generated from enum value: HISTORY_PROPAGATION_SCOPE_START_EVENT_ONLY = 3;
+   */
+  START_EVENT_ONLY = 3,
 }
 
 /**

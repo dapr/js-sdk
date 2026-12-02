@@ -7,7 +7,7 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
-import type { HistoryPropagationScope, OrchestrationStatus, ParentInstanceInfo, RerunParentInstanceInfo, RetryParentInstanceInfo, StalledReason, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowOrdering, WorkflowVersion } from "./orchestration_pb.js";
+import type { HistoryPropagationScope, OrchestrationStatus, ParentInstanceInfo, Priority, RerunParentInstanceInfo, RetryParentInstanceInfo, StalledReason, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowOrdering, WorkflowVersion } from "./orchestration_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import type { ActivityCompletionAttestation, ChildCompletionAttestation } from "./attestation_pb.js";
 
@@ -72,6 +72,13 @@ export declare type ExecutionStartedEvent = Message<"ExecutionStartedEvent"> & {
    * @generated from field: optional WorkflowOrdering ordering = 10;
    */
   ordering?: WorkflowOrdering | undefined;
+
+  /**
+   * priority is what the instance was started with, kept across ContinueAsNew.
+   *
+   * @generated from field: optional Priority priority = 11;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -417,8 +424,10 @@ export declare const ChildWorkflowInstanceFailedEventSchema: GenMessage<ChildWor
  * DetachedWorkflowInstanceCreatedEvent records that a running workflow
  * created a new, detached workflow instance via CreateDetachedWorkflowAction.
  * The new workflow has no parent linkage (no completion or failure flows
- * back), so this event only stores a pointer to the spawned instance — the
- * inputs themselves are consumed directly from the action when scheduling.
+ * back), so this event stores the spawned instance's ID, workflow name and
+ * version, so the caller's history identifies which workflow it started. The
+ * app that runs it is in the history event's router. The input is not
+ * stored: it is consumed directly from the action when scheduling.
  * Replay matches on instanceId, so it is the same value the action carried.
  *
  * @generated from message DetachedWorkflowInstanceCreatedEvent
@@ -428,6 +437,23 @@ export declare type DetachedWorkflowInstanceCreatedEvent = Message<"DetachedWork
    * @generated from field: string instanceId = 1;
    */
   instanceId: string;
+
+  /**
+   * name of the spawned workflow, copied from
+   * CreateDetachedWorkflowAction.name. Empty in events written before this
+   * field was added.
+   *
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * version of the spawned workflow, copied from
+   * CreateDetachedWorkflowAction.version. Absent when the action set none.
+   *
+   * @generated from field: google.protobuf.StringValue version = 3;
+   */
+  version?: string | undefined;
 };
 
 /**

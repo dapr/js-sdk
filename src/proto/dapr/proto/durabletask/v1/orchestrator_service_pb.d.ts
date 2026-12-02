@@ -7,7 +7,7 @@
 
 import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
-import type { OrchestrationStatus, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowOrdering, WorkflowState, WorkflowVersion } from "./orchestration_pb.js";
+import type { OrchestrationStatus, Priority, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowOrdering, WorkflowState, WorkflowVersion } from "./orchestration_pb.js";
 import type { HistoryEvent, PropagatedHistory } from "./history_events_pb.js";
 import type { WorkflowAction } from "./orchestrator_actions_pb.js";
 import type { EmptySchema, Timestamp } from "@bufbuild/protobuf/wkt";
@@ -319,6 +319,13 @@ export declare type CreateInstanceRequest = Message<"CreateInstanceRequest"> & {
    * @generated from field: optional WorkflowOrdering ordering = 12;
    */
   ordering?: WorkflowOrdering | undefined;
+
+  /**
+   * priority is the caller's priority. Host configuration may override it.
+   *
+   * @generated from field: optional Priority priority = 13;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -1041,6 +1048,21 @@ export enum WorkerCapability {
    * @generated from enum value: WORKER_CAPABILITY_HEALTH_PING = 3;
    */
   HEALTH_PING = 3,
+
+  /**
+   * Indicates that the worker keeps receiving and running workflow work
+   * items while its CompleteActivityTask calls are outstanding. The service
+   * may then answer CompleteActivityTask for an activity dispatched on this
+   * stream only once the result is recorded in the workflow that scheduled
+   * it. Recording the result can wait for that workflow's current turn, so
+   * a worker that runs activities and workflows on one bounded pool must
+   * not advertise this: every thread could wait on a turn that has no
+   * thread left to run on. Workers that do not advertise this are answered
+   * as soon as the result is accepted.
+   *
+   * @generated from enum value: WORKER_CAPABILITY_ACTIVITY_COMPLETION_WAITS_FOR_SAVE = 4;
+   */
+  ACTIVITY_COMPLETION_WAITS_FOR_SAVE = 4,
 }
 
 /**
