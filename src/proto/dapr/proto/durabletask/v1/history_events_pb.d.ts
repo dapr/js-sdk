@@ -7,7 +7,7 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
-import type { HistoryPropagationScope, OrchestrationStatus, ParentInstanceInfo, RerunParentInstanceInfo, RetryParentInstanceInfo, StalledReason, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowVersion } from "./orchestration_pb.js";
+import type { HistoryPropagationScope, OrchestrationStatus, ParentInstanceInfo, RerunParentInstanceInfo, RetryParentInstanceInfo, StalledReason, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowOrdering, WorkflowVersion } from "./orchestration_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import type { ActivityCompletionAttestation, ChildCompletionAttestation } from "./attestation_pb.js";
 
@@ -64,6 +64,14 @@ export declare type ExecutionStartedEvent = Message<"ExecutionStartedEvent"> & {
    * @generated from field: map<string, string> tags = 9;
    */
   tags: { [key: string]: string };
+
+  /**
+   * ordering is the CreateInstanceRequest.ordering the instance was created
+   * with, carried to every ContinueAsNew generation.
+   *
+   * @generated from field: optional WorkflowOrdering ordering = 10;
+   */
+  ordering?: WorkflowOrdering | undefined;
 };
 
 /**

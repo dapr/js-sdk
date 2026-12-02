@@ -15,6 +15,39 @@ import type { Timestamp } from "@bufbuild/protobuf/wkt";
 export declare const file_dapr_proto_durabletask_v1_orchestration: GenFile;
 
 /**
+ * WorkflowOrdering queues a workflow instance behind every other instance of
+ * the same app started with the same key: it stays PENDING and runs no
+ * workflow code until each instance accepted before it under the key has
+ * completed, failed or been terminated. ContinueAsNew does not release the
+ * key.
+ *
+ * @generated from message WorkflowOrdering
+ */
+export declare type WorkflowOrdering = Message<"WorkflowOrdering"> & {
+  /**
+   * key names the queue. Letters, digits, '-' and '_' only, at most 64
+   * characters.
+   *
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * onPredecessorFailure is what the instance does when the instance before
+   * it under the key did not complete successfully. Unset means CONTINUE.
+   *
+   * @generated from field: optional OrderingFailurePolicy onPredecessorFailure = 2;
+   */
+  onPredecessorFailure?: OrderingFailurePolicy | undefined;
+};
+
+/**
+ * Describes the message WorkflowOrdering.
+ * Use `create(WorkflowOrderingSchema)` to create a new message.
+ */
+export declare const WorkflowOrderingSchema: GenMessage<WorkflowOrdering>;
+
+/**
  * @generated from message TaskRouter
  */
 export declare type TaskRouter = Message<"TaskRouter"> & {
@@ -418,6 +451,44 @@ export enum OrchestrationStatus {
  * Describes the enum OrchestrationStatus.
  */
 export declare const OrchestrationStatusSchema: GenEnum<OrchestrationStatus>;
+
+/**
+ * OrderingFailurePolicy is what a workflow instance does when the instance
+ * before it under its ordering key ran and did not complete successfully: it
+ * failed or was terminated. An instance that never ran, such as one
+ * cancelled by this policy, is skipped: the instance after it applies its own
+ * policy to the same failure.
+ *
+ * @generated from enum OrderingFailurePolicy
+ */
+export enum OrderingFailurePolicy {
+  /**
+   * Run anyway.
+   *
+   * @generated from enum value: ORDERING_FAILURE_POLICY_CONTINUE = 0;
+   */
+  CONTINUE = 0,
+
+  /**
+   * Stay pending, holding up the key, until the failed instance is started
+   * again under its instance ID and completes, or is purged.
+   *
+   * @generated from enum value: ORDERING_FAILURE_POLICY_BLOCK = 1;
+   */
+  BLOCK = 1,
+
+  /**
+   * Complete as terminated without running.
+   *
+   * @generated from enum value: ORDERING_FAILURE_POLICY_CANCEL = 2;
+   */
+  CANCEL = 2,
+}
+
+/**
+ * Describes the enum OrderingFailurePolicy.
+ */
+export declare const OrderingFailurePolicySchema: GenEnum<OrderingFailurePolicy>;
 
 /**
  * HistoryPropagationScope controls how history is propagated to a child
