@@ -36,7 +36,11 @@ import type {
   TaskFailureDetails,
 } from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
 import type { HistoryEvent } from "../../../proto/dapr/proto/durabletask/v1/history_events_pb";
-import { OrchestrationStatus as OrchestrationStatusEnum } from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
+import {
+  OrchestrationStatus as OrchestrationStatusEnum,
+  WorkflowOrderingSchema,
+} from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
+import type { WorkflowOrdering } from "../../../types/workflow/WorkflowOrdering.type";
 import { timestampToDate } from "../worker/protoHelpers";
 import { Logger } from "../../../logger/Logger";
 import { IDaprSerializer } from "../../../serialization/IDaprSerializer";
@@ -137,6 +141,7 @@ export class TaskHubClient {
     instanceId?: string,
     startAt?: Date,
     signal?: AbortSignal,
+    ordering?: WorkflowOrdering,
   ): Promise<string> {
     const req = create(CreateInstanceRequestSchema, {
       name,
@@ -154,6 +159,10 @@ export class TaskHubClient {
 
     if (startAt) {
       req.scheduledStartTimestamp = timestampFromDate(startAt);
+    }
+
+    if (ordering) {
+      req.ordering = create(WorkflowOrderingSchema, ordering);
     }
 
     this.logger.info(`Starting new ${name} instance with ID = ${req.instanceId}`);
