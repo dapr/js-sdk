@@ -76,6 +76,8 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
   private readonly historyPatches = new Set<string>();
   private readonly appliedPatches = new Map<string, boolean>();
   private readonly evaluatedPatches: string[] = [];
+  private readonly recordedDetachedIds: string[] = [];
+  private detachedCallIndex = 0;
 
   constructor(
     instanceId: string,
@@ -111,6 +113,8 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
         for (const patch of event.eventType.value.version?.patches ?? []) {
           this.historyPatches.add(patch);
         }
+      } else if (event.eventType.case === "detachedWorkflowInstanceCreated") {
+        this.recordedDetachedIds.push(event.eventType.value.instanceId);
       }
     }
   }
@@ -482,7 +486,9 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
     }
     const routing = this.getRoutingOptions(options);
     const encodedInput = input === undefined ? undefined : serializeWorkflowValue(input, this.serializer);
-    const detachedInstanceId = instanceId ?? this.newGuid();
+    const computed = instanceId ?? this.newGuid();
+    // A rerun replays under a new instance ID, so the Nth call takes the Nth ID recorded in history.
+    const detachedInstanceId = this.recordedDetachedIds[this.detachedCallIndex] ?? computed;
     if (
       Object.values(this._pendingActions).some(
         (action) =>
@@ -502,6 +508,8 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
     );
     this.configurePayloadCall(action.id, options);
     this._pendingActions[action.id] = action;
+    // Advanced only once the action is queued, so a call that throws does not shift later calls.
+    this.detachedCallIndex++;
     const task = new CompletableTask<string>();
     task.complete(detachedInstanceId);
     return task;
