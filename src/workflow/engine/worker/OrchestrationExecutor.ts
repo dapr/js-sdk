@@ -461,6 +461,7 @@ export class OrchestrationExecutor {
           );
         }
         delete ctx._pendingActions[action.id];
+        ctx._pendingDetachedRequestedIds.delete(instanceId);
         break;
       }
 

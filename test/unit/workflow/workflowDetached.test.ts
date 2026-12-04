@@ -335,6 +335,52 @@ describe("detached workflows", () => {
     });
   });
 
+  it("rejects the same duplicate call on replay as on the first execution", async () => {
+    const registry = new Registry();
+    const seen: string[] = [];
+    registry.addNamedOrchestrator("caller", function* (ctx) {
+      seen.length = 0;
+      seen.push(ctx.scheduleNewDetachedWorkflow("detached", undefined, "a").getResult());
+      try {
+        ctx.scheduleNewDetachedWorkflow("detached", undefined, "a");
+      } catch {
+        seen.push("rejected");
+      }
+      seen.push(ctx.scheduleNewDetachedWorkflow("detached", undefined, "b").getResult());
+      yield ctx.waitForExternalEvent("continue");
+    });
+    const result = await new OrchestrationExecutor(registry).execute(
+      "caller-id",
+      [newExecutionStartedEvent("caller", "caller-id"), created("a", 1), created("b", 2)],
+      [newEventRaisedEvent("unrelated")],
+    );
+    expect(seen).toEqual(["a", "rejected", "b"]);
+    expect(result.actions).toHaveLength(0);
+  });
+
+  it("keeps a call new when its created event is missing from history", async () => {
+    const registry = new Registry();
+    const seen: string[] = [];
+    registry.addNamedOrchestrator("caller", function* (ctx) {
+      seen.length = 0;
+      seen.push(ctx.scheduleNewDetachedWorkflow("detached", undefined, "first").getResult());
+      seen.push(ctx.scheduleNewDetachedWorkflow("detached", undefined, "second").getResult());
+      yield ctx.waitForExternalEvent("continue");
+    });
+    // The first spawn's dispatch failed, so only the second one (event ID 2) was recorded.
+    const result = await new OrchestrationExecutor(registry).execute(
+      "caller-id",
+      [newExecutionStartedEvent("caller", "caller-id"), created("second", 2)],
+      [newEventRaisedEvent("unrelated")],
+    );
+    expect(seen).toEqual(["first", "second"]);
+    expect(result.actions).toHaveLength(1);
+    expect(result.actions[0]).toMatchObject({
+      id: 1,
+      workflowActionType: { case: "createDetachedWorkflow", value: { instanceId: "first" } },
+    });
+  });
+
   it("keeps later newGuid values stable when a recorded instance ID is used", async () => {
     const registry = new Registry();
     const seen: string[] = [];
