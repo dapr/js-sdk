@@ -215,6 +215,21 @@ describePayloads(`workflow binary-store payloads (${gate.reason ?? DAPR_TEST_VER
     }
     throw new Error(`Workflow ${id} did not become ready for its event`);
   }
+  // runtime.start() resolves once the work-item stream is open, which can be
+  // before the sidecar has (re-)registered the workflow actor types. Until it
+  // has, the sidecar rejects the call as having no connected worker.
+  async function raiseEventOnceConnected(id: string, eventName: string) {
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      try {
+        await client.raiseEvent(id, eventName);
+        return;
+      } catch (error) {
+        if (Date.now() >= deadline || !String(error).includes("no workflow worker is connected")) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
 
   it("offloads large inputs, activity/child results, events, continue-as-new and custom status", async () => {
     const document = { text: "\u00e9".repeat(70_000) };
@@ -313,7 +328,7 @@ describePayloads(`workflow binary-store payloads (${gate.reason ?? DAPR_TEST_VER
       runtime = new WorkflowRuntime({ ...options(), payloads: next });
       runtime.registerWorkflowByName("migration", workflow);
       await runtime.start();
-      await client.raiseEvent(id, "finish");
+      await raiseEventOnceConnected(id, "finish");
       const state = await client.waitForWorkflowCompletion(id, true, 60);
       expect(state?.runtimeStatus).toBe(WorkflowRuntimeStatus.COMPLETED);
       expect(state?.getInputReference()).toBeDefined();
