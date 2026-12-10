@@ -16,8 +16,20 @@ export type EncryptRequest = {
   componentName: string;
   /** Name (or name/version) of the key. Required. */
   keyName: string;
-  /** Key wrapping algorithm to use. Required.  */
-  keyWrapAlgorithm: "A256KW" | "A128CBC" | "A192CBC" | "A256CBC" | "RSA-OAEP-256" | "AES" | "RSA";
+  /**
+   * Key wrapping algorithm to use. Required.
+   * "MLKEM768-X25519" and "MLKEM1024-P384" are post-quantum hybrid key wrap algorithms and require a Dapr runtime version that supports them.
+   */
+  keyWrapAlgorithm:
+    | "A256KW"
+    | "A128CBC"
+    | "A192CBC"
+    | "A256CBC"
+    | "RSA-OAEP-256"
+    | "AES"
+    | "RSA"
+    | "MLKEM768-X25519"
+    | "MLKEM1024-P384";
   /** DataEncryptionCipher to use to encrypt data (optional). Default is "aes-gcm". */
   dataEncryptionCipher?: "aes-gcm" | "chacha20-poly1305";
   /** If true, the encrypted document does not contain a key reference. In that case, calls to the Decrypt method must provide a key reference (name or name/version). */
