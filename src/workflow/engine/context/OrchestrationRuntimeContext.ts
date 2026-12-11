@@ -76,6 +76,10 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
   private readonly historyPatches = new Set<string>();
   private readonly appliedPatches = new Map<string, boolean>();
   private readonly evaluatedPatches: string[] = [];
+  private readonly recordedDetached: { eventId: number; instanceId: string }[] = [];
+  private detachedCallIndex = 0;
+  // Instance ID a pending detached workflow action carries, mapped to the ID its call asked for.
+  readonly _pendingDetachedRequestedIds = new Map<string, string>();
 
   constructor(
     instanceId: string,
@@ -111,8 +115,14 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
         for (const patch of event.eventType.value.version?.patches ?? []) {
           this.historyPatches.add(patch);
         }
+      } else if (event.eventType.case === "detachedWorkflowInstanceCreated") {
+        // A repeated event ID is a duplicate left by a worker that sent the spawn twice.
+        if (!this.recordedDetached.some((recorded) => recorded.eventId === event.eventId)) {
+          this.recordedDetached.push({ eventId: event.eventId, instanceId: event.eventType.value.instanceId });
+        }
       }
     }
+    this.recordedDetached.sort((a, b) => a.eventId - b.eventId);
   }
 
   get instanceId(): string {
@@ -482,16 +492,18 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
     }
     const routing = this.getRoutingOptions(options);
     const encodedInput = input === undefined ? undefined : serializeWorkflowValue(input, this.serializer);
-    const detachedInstanceId = instanceId ?? this.newGuid();
-    if (
-      Object.values(this._pendingActions).some(
-        (action) =>
-          action.workflowActionType.case === "createDetachedWorkflow" &&
-          action.workflowActionType.value.instanceId === detachedInstanceId,
-      )
-    ) {
-      throw new Error(`A detached workflow with instance ID '${detachedInstanceId}' has already been scheduled`);
+    const requestedInstanceId = instanceId ?? this.newGuid();
+    // Checked on the ID the call asked for, so the same calls are rejected on replay as on the
+    // first execution, whatever IDs history hands back.
+    if ([...this._pendingDetachedRequestedIds.values()].includes(requestedInstanceId)) {
+      throw new Error(`A detached workflow with instance ID '${requestedInstanceId}' has already been scheduled`);
     }
+    // A rerun replays under a new instance ID, so a replayed call takes the ID recorded in history.
+    // A recorded spawn whose event ID is still ahead of this call belongs to a later call: the spawn
+    // in between is missing from history (its dispatch failed and is retried), so this call is new.
+    const recorded = this.recordedDetached[this.detachedCallIndex];
+    const replayed = recorded !== undefined && recorded.eventId <= this._sequenceNumber + 1;
+    const detachedInstanceId = replayed ? recorded.instanceId : requestedInstanceId;
     const action = newCreateDetachedWorkflowAction(
       this.nextSequenceNumber(),
       name,
@@ -502,6 +514,11 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
     );
     this.configurePayloadCall(action.id, options);
     this._pendingActions[action.id] = action;
+    this._pendingDetachedRequestedIds.set(detachedInstanceId, requestedInstanceId);
+    // Advanced only once the action is queued, so a call that throws does not shift later calls.
+    if (replayed) {
+      this.detachedCallIndex++;
+    }
     const task = new CompletableTask<string>();
     task.complete(detachedInstanceId);
     return task;
