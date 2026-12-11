@@ -184,6 +184,41 @@ jobs:
           flags: e2e
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  validate-examples:
+    name: Validate examples
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      DAPR_INSTALL_URL: https://raw.githubusercontent.com/dapr/cli/master/install/install.sh
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Node ${{ env.NODE_VER }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VER }}
+
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-build
+          path: build
+
+      - name: Install Dapr CLI
+        run: wget -q ${{ env.DAPR_INSTALL_URL }} -O - | /bin/bash
+
+      - name: Initialize Dapr
+        run: dapr init
+
+      - name: Install mechanical-markdown
+        run: pip3 install mechanical-markdown
+
+      # Runs the commands in each example's README and checks their output.
+      # Add an example here once its README has mechanical-markdown STEP blocks.
+      - name: Validate examples
+        run: |
+          (cd examples/invocation && mm.py README.md)
+
   publish:
     needs: [build, unit-tests, e2e]
     if: startswith(github.ref, 'refs/tags/v')
