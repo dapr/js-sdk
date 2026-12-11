@@ -23,6 +23,13 @@ message ExecutionStartedEvent {
     TraceContext parentTraceContext = 7;
     google.protobuf.StringValue workflowSpanID = 8;
     map<string, string> tags = 9;
+
+    // ordering is the CreateInstanceRequest.ordering the instance was created
+    // with, carried to every ContinueAsNew generation.
+    optional WorkflowOrdering ordering = 10;
+
+    // priority is what the instance was started with, kept across ContinueAsNew.
+    optional Priority priority = 11;
 }
 
 message ExecutionCompletedEvent {
@@ -145,11 +152,20 @@ message ChildWorkflowInstanceFailedEvent {
 // DetachedWorkflowInstanceCreatedEvent records that a running workflow
 // created a new, detached workflow instance via CreateDetachedWorkflowAction.
 // The new workflow has no parent linkage (no completion or failure flows
-// back), so this event only stores a pointer to the spawned instance — the
-// inputs themselves are consumed directly from the action when scheduling.
+// back), so this event stores the spawned instance's ID, workflow name and
+// version, so the caller's history identifies which workflow it started. The
+// app that runs it is in the history event's router. The input is not
+// stored: it is consumed directly from the action when scheduling.
 // Replay matches on instanceId, so it is the same value the action carried.
 message DetachedWorkflowInstanceCreatedEvent {
     string instanceId = 1;
+    // name of the spawned workflow, copied from
+    // CreateDetachedWorkflowAction.name. Empty in events written before this
+    // field was added.
+    string name = 2;
+    // version of the spawned workflow, copied from
+    // CreateDetachedWorkflowAction.version. Absent when the action set none.
+    google.protobuf.StringValue version = 3;
 }
 
 // Indicates the timer was created by a createTimer call with no special origin.
