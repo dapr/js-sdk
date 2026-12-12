@@ -52,6 +52,10 @@ import {
   type RetryTimerOrigin,
 } from "../worker/protoHelpers";
 
+class BufferedExternalEventFailure {
+  constructor(readonly eventName: string, readonly failureDetails: TaskFailureDetails) {}
+}
+
 export class OrchestrationRuntimeContext extends OrchestrationContext {
   private _generator?: AnyGenerator<Task<unknown>>;
   private _previousTask?: Task<unknown>;
@@ -228,6 +232,11 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
   }
 
   completeExternalEvent(task: CompletableTask<unknown>, value: unknown): void {
+    if (value instanceof BufferedExternalEventFailure) {
+      this.failExternalEvent(task, value.eventName, value.failureDetails);
+      return;
+    }
+
     const asReference = this.referenceEvents.has(task);
     if (value instanceof PayloadReference || asReference) {
       this.queuePayloadRead(task, async () => {
@@ -239,6 +248,20 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
     } else {
       task.complete(value);
     }
+  }
+
+  failExternalEvent(
+    task: CompletableTask<unknown>,
+    eventName: string,
+    failureDetails: TaskFailureDetails,
+  ): void {
+    task.fail(`External event '${eventName}' failed: ${failureDetails.errorMessage}`, failureDetails);
+  }
+
+  bufferExternalEventFailure(eventName: string, failureDetails: TaskFailureDetails): void {
+    const normalizedName = eventName.toLowerCase();
+    const eventList = this._receivedEvents[normalizedName] ?? (this._receivedEvents[normalizedName] = []);
+    eventList.push(new BufferedExternalEventFailure(eventName, failureDetails));
   }
 
   private queuePayloadRead<T>(task: CompletableTask<T>, read: () => Promise<T>): void {
@@ -314,8 +337,12 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
         carryoverEvents = [];
         for (const [eventName, values] of Object.entries(this._receivedEvents)) {
           for (const eventValue of values) {
-            const encodedValue = eventValue != null ? serializeWorkflowValue(eventValue, this.serializer) : undefined;
-            carryoverEvents.push(newEventRaisedEvent(eventName, encodedValue));
+            if (eventValue instanceof BufferedExternalEventFailure) {
+              carryoverEvents.push(newEventRaisedEvent(eventName, undefined, eventValue.failureDetails));
+            } else {
+              const encodedValue = eventValue != null ? serializeWorkflowValue(eventValue, this.serializer) : undefined;
+              carryoverEvents.push(newEventRaisedEvent(eventName, encodedValue));
+            }
           }
         }
       }
