@@ -45,3 +45,24 @@ npm run start:dapr:compensation
 ```
 
 The workflow completes with `"Trip booking failed, compensation applied"`. For the same pattern in other SDKs, see the [Java compensation example](https://github.com/dapr/java-sdk/tree/master/examples/src/main/java/io/dapr/examples/workflows/compensation) and the [workflow patterns docs](https://docs.dapr.io/developing-applications/building-blocks/workflow/workflow-patterns/#compensation).
+
+### Schedule example
+
+```bash
+# Install
+npm install
+
+# Run the example
+npm run start:dapr:schedule
+```
+
+Expected output:
+
+```
+Triggered a manual run
+Schedule finished after 3 runs
+Run output: "Hello Dapr!"
+Run output: "Hello Dapr!"
+Run output: "Hello Dapr!"
+Schedule deleted
+```
