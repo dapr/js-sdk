@@ -193,8 +193,10 @@ describe("workflow reliability", () => {
       });
       await start();
       // daprd 1.17 and 1.18 halt the workflow actors when their only work item stream closes, which fails
-      // a client call waiting on the workflow at that moment with "actor is closed". The workflow goes on.
-      const halted = (error: unknown) => error instanceof Error && error.message.includes("actor is closed");
+      // a client call waiting on the workflow at that moment with "actor is closed", and one made before
+      // the worker reconnects with "did not find address for actor". The workflow goes on.
+      const halted = (error: unknown) =>
+        error instanceof Error && /actor is closed|did not find address for actor/.test(error.message);
       const id = `recovering-${randomUUID()}`;
       await client.scheduleNewWorkflow("recovering", undefined, id).catch((error: unknown) => {
         if (!halted(error)) throw error;
@@ -203,10 +205,15 @@ describe("workflow reliability", () => {
       let state: WorkflowState | undefined;
       for (;;) {
         try {
-          state = await client.waitForWorkflowCompletion(id, true, Math.ceil((deadline - Date.now()) / 1000));
+          state = await client.waitForWorkflowCompletion(
+            id,
+            true,
+            Math.max(1, Math.ceil((deadline - Date.now()) / 1000)),
+          );
           break;
         } catch (error) {
           if (!halted(error) || Date.now() >= deadline) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }
       expect(failures).toBe(injected);
