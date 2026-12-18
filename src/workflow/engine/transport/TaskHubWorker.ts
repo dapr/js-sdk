@@ -494,10 +494,15 @@ export class TaskHubWorker {
   /**
    * Reports a work item's result to the sidecar. A report the sidecar will never take fails the task instead,
    * and one that cannot be delivered closes the work item's stream, so that daprd reruns the work on the next.
-   * replacedFirstAttemptAt is set when report fails the task in place of a rejected one.
+   * replaced is set when report fails the task in place of a rejected one: the rejection, and when that report
+   * was first sent.
    */
-  private async deliverReport(report: Report, stream: WorkItemStream, replacedFirstAttemptAt?: number): Promise<void> {
-    const outcome = await this.sendReport(report, stream);
+  private async deliverReport(
+    report: Report,
+    stream: WorkItemStream,
+    replaced?: { error: unknown; firstAttemptAt: number },
+  ): Promise<void> {
+    const outcome = await this.sendReport(report, stream, replaced);
     switch (outcome.kind) {
       case "delivered":
         return;
@@ -515,14 +520,14 @@ export class TaskHubWorker {
         );
         return;
       case "rejected":
-        if (replacedFirstAttemptAt === undefined) {
+        if (replaced === undefined) {
           this.logger.error(
             `Sidecar rejected ${report.describe}; reporting the task as failed (${outcome.errorType}): ${errorMessage(
               outcome.error,
             )}`,
           );
           const message = `The sidecar rejected the report of this task: ${errorMessage(outcome.error)}`;
-          await this.deliverReport(report.failTask(outcome.errorType, message), stream, outcome.firstAttemptAt);
+          await this.deliverReport(report.failTask(outcome.errorType, message), stream, outcome);
           return;
         }
         // Nothing would report the task: rerun it rather than let the workflow wait in silence. A rejection that
@@ -532,13 +537,14 @@ export class TaskHubWorker {
             outcome.error,
           )}`,
         );
-        this.closeStream(stream, replacedFirstAttemptAt);
+        this.closeStream(stream, replaced.firstAttemptAt);
         return;
       case "undelivered":
         this.logger.error(
           `Failed to deliver ${report.describe}; closing the work item stream: ${errorMessage(outcome.error)}`,
         );
-        this.closeStream(stream, outcome.firstAttemptAt);
+        // The stream counts as failed from the first attempt at the work's first report.
+        this.closeStream(stream, replaced?.firstAttemptAt ?? outcome.firstAttemptAt);
         return;
     }
   }
@@ -547,9 +553,16 @@ export class TaskHubWorker {
    * Sends a report, retrying a failure with backoff while the work item's completion token lets the sidecar
    * tell this attempt from a stale one. Without a token there is only one attempt.
    */
-  private async sendReport(report: Report, stream: WorkItemStream): Promise<ReportOutcome> {
+  private async sendReport(
+    report: Report,
+    stream: WorkItemStream,
+    replaced?: { error: unknown },
+  ): Promise<ReportOutcome> {
     const runSignal = this._runController?.signal;
     const stopped = () => runSignal?.aborted === true || stream.controller.signal.aborted;
+    // A report that fails the task in place of a rejected one is the worker's own: once the stream has closed,
+    // daprd reruns the work instead, and without a token this report could land on the rerun.
+    if (replaced !== undefined && stopped()) return { kind: "stopped", error: replaced.error };
     const firstAttemptAt = now();
     const timeLeft = () => REPORT_RETRY_WINDOW_MS - (now() - firstAttemptAt);
     let backoff = REPORT_BACKOFF_INITIAL_MS;

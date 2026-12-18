@@ -441,6 +441,24 @@ describe("TaskHubWorker reports against a fake sidecar", () => {
     expect([reconnectGap(1), reconnectGap(2), reconnectGap(3)]).toEqual([1_250, 2_500, 5_000]);
   });
 
+  it.each([
+    { name: "its stream closed", stop: () => sidecar.streams[0].end() },
+    { name: "the worker stopped", stop: () => void worker!.stop() },
+  ])("sends no report failing the task when $name while the rejected report was in flight", async ({ stop }) => {
+    // daprd reruns the work instead, and without a token a late failure report could land on the rerun.
+    sidecar.answerActivity = async (report) => {
+      if (report.message.failureDetails) return;
+      await later(1_000);
+      failWith(Code.InvalidArgument)();
+    };
+    await startWorker();
+    sidecar.deliver(1, activityItem("token"));
+    await waitFor(() => sidecar.activityReports.length === 1, "the report");
+    stop();
+    await advance(10_000);
+    expect(sidecar.activityReports).toHaveLength(1);
+  });
+
   describe("reconnecting", () => {
     it("backs off a stream whose report failed soon after it opened, though retries kept it open past 10s", async () => {
       sidecar.answerActivity = unavailable;
@@ -451,6 +469,26 @@ describe("TaskHubWorker reports against a fake sidecar", () => {
 
       sidecar.deliver(2, activityItem("token"));
       await advance(70_000, () => sidecar.streams[1].closedByWorker);
+      await advance(10_000, () => sidecar.streams.length === 3);
+      expect(reconnectGap(2)).toBe(2_500);
+    });
+
+    it("backs off a stream whose report was rejected after 10s of retries and whose failure report failed too", async () => {
+      // The stream counts as failed from the first report's first attempt, not from the failure report's.
+      let attempt = 0;
+      sidecar.answerActivity = (report) => {
+        if (!report.message.failureDetails && ++attempt === 7) failWith(Code.InvalidArgument)();
+        unavailable();
+      };
+      await startWorker();
+      sidecar.streams[0].end();
+      await advance(5_000, () => sidecar.streams.length === 2);
+      expect(reconnectGap(1)).toBe(1_250);
+
+      sidecar.deliver(2, activityItem("token"));
+      await advance(100_000, () => sidecar.streams[1].closedByWorker);
+      // Seven attempts over 17.5s, then the failure report in its place retried for 60s.
+      expect(sidecar.activityReports.findIndex((report) => report.message.failureDetails)).toBe(7);
       await advance(10_000, () => sidecar.streams.length === 3);
       expect(reconnectGap(2)).toBe(2_500);
     });
