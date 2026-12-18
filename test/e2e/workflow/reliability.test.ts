@@ -11,6 +11,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import { randomUUID } from "node:crypto";
 import { WorkflowHarness } from "@dapr/testcontainer-node";
 import { Code, ConnectError, type Interceptor } from "@connectrpc/connect";
 import {
@@ -19,6 +20,7 @@ import {
   WorkflowContext,
   WorkflowActivityContext,
   WorkflowRuntimeStatus,
+  type WorkflowState,
   type Task,
   type TWorkflow,
 } from "../../../src";
@@ -169,11 +171,15 @@ describe("workflow reliability", () => {
       let failures = 0;
       let streams = 0;
       let activityCalls = 0;
+      let token: string | undefined;
       const interceptor: Interceptor = (next) => async (request) => {
         if (request.method.name === "GetWorkItems") streams++;
-        if (request.method.name === method && failures < injected) {
-          failures++;
-          throw new ConnectError("Injected completion transport failure", Code.Unavailable);
+        if (request.method.name === method && !request.stream) {
+          token ??= (request.message as { completionToken?: string }).completionToken ?? "";
+          if (failures < injected) {
+            failures++;
+            throw new ConnectError("Injected completion transport failure", Code.Unavailable);
+          }
         }
         return next(request);
       };
@@ -186,19 +192,36 @@ describe("workflow reliability", () => {
         return yield ctx.callActivity("echo", 42);
       });
       await start();
-      const id = await client.scheduleNewWorkflow("recovering");
-      const state = await client.waitForWorkflowCompletion(id, true, 60);
+      // daprd 1.17 and 1.18 halt the workflow actors when their only work item stream closes, which fails
+      // a client call waiting on the workflow at that moment with "actor is closed". The workflow goes on.
+      const halted = (error: unknown) => error instanceof Error && error.message.includes("actor is closed");
+      const id = `recovering-${randomUUID()}`;
+      await client.scheduleNewWorkflow("recovering", undefined, id).catch((error: unknown) => {
+        if (!halted(error)) throw error;
+      });
+      const deadline = Date.now() + 60000;
+      let state: WorkflowState | undefined;
+      for (;;) {
+        try {
+          state = await client.waitForWorkflowCompletion(id, true, Math.ceil((deadline - Date.now()) / 1000));
+          break;
+        } catch (error) {
+          if (!halted(error) || Date.now() >= deadline) throw error;
+        }
+      }
       expect(failures).toBe(injected);
       expect(state?.runtimeStatus).toBe(WorkflowRuntimeStatus.COMPLETED);
       expect(state?.getOutput()).toBe(42);
-      if (injected === 1) {
-        // A transient failure is retried in place: no reconnect, no re-execution.
+      if (token) {
+        // daprd sent a completion token (1.19 and later): every failed report is retried in place,
+        // with no reconnect and no rerun.
         expect(streams).toBe(1);
         expect(activityCalls).toBe(1);
       } else {
-        // Once retries are exhausted the stream is dropped so the runtime redelivers the work item.
-        expect(streams).toBeGreaterThanOrEqual(2);
-        expect(activityCalls).toBeGreaterThanOrEqual(method === "CompleteActivityTask" ? 2 : 1);
+        // Without a token a failed report is not retried: each one closes the stream so daprd reruns the work.
+        expect(token).toBe("");
+        expect(streams).toBe(injected + 1);
+        expect(activityCalls).toBe(method === "CompleteActivityTask" ? injected + 1 : 1);
       }
     },
     90000,
