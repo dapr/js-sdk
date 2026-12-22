@@ -18,7 +18,7 @@ const path = require("path");
 const os = require("os");
 
 const DAPR_VERSION = "04215fd7eb2666910d9afd1a6d672ca3862bd1ae";
-const DURABLETASK_VERSION = "f4ebd794a23a756985a199e91a4dd484b07447f5";
+const DURABLETASK_VERSION = "v0.9.0";
 const GOOGLEAPIS_VERSION = "ebd1d23ac613b177828dad42ad8dfb13ba498279";
 
 async function request(url) {
