@@ -1299,6 +1299,58 @@ describe("workflow", () => {
     100000,
   );
 
+  minimumDaprRuntime(
+    "1.19.0",
+    "rerun past a detached workflow returns its recorded instance ID and does not schedule it again",
+    async () => {
+      // eslint-disable-next-line require-yield
+      const spawned: TWorkflow = function* spawned(_: WorkflowContext, input: unknown): any {
+        return input;
+      };
+      let afterCalls = 0;
+      const after = (_: WorkflowActivityContext) => {
+        afterCalls++;
+        if (afterCalls === 1) {
+          throw new Error("the first run fails");
+        }
+        return "done";
+      };
+      // No instance ID: the SDK derives one from the caller's instance ID, which a rerun changes.
+      const caller: TWorkflow = function* caller(ctx: WorkflowContext): any {
+        const detachedId = yield ctx.scheduleNewDetachedWorkflow(spawned, "payload");
+        yield ctx.callActivity(after);
+        return detachedId;
+      };
+      workflowRuntime.registerWorkflow(caller).registerWorkflow(spawned).registerActivity(after);
+      await workflowRuntime.start();
+
+      const sourceId = await workflowClient.scheduleNewWorkflow(caller);
+      const source = await workflowClient.waitForWorkflowCompletion(sourceId, true, 30);
+      expect(source?.runtimeStatus).toBe(WorkflowRuntimeStatus.FAILED);
+
+      const sourceHistory = await workflowClient.getWorkflowHistory(sourceId);
+      const created = sourceHistory.filter((event) => event.eventType.case === "detachedWorkflowInstanceCreated");
+      expect(created).toHaveLength(1);
+      const sourceDetachedId =
+        created[0].eventType.case === "detachedWorkflowInstanceCreated" ? created[0].eventType.value.instanceId : "";
+      expect(sourceDetachedId).not.toBe("");
+      const scheduled = sourceHistory.find((event) => event.eventType.case === "taskScheduled");
+      expect(scheduled).toBeDefined();
+
+      const rerunId = await workflowClient.rerunWorkflowFromEvent(sourceId, scheduled!.eventId);
+      expect(rerunId).not.toBe(sourceId);
+      const rerun = await workflowClient.waitForWorkflowCompletion(rerunId, true, 30);
+      expect(rerun?.runtimeStatus).toBe(WorkflowRuntimeStatus.COMPLETED);
+      expect(rerun?.getOutput()).toBe(sourceDetachedId);
+
+      const rerunHistory = await workflowClient.getWorkflowHistory(rerunId);
+      const rerunCreated = rerunHistory.filter((event) => event.eventType.case === "detachedWorkflowInstanceCreated");
+      expect(rerunCreated).toHaveLength(1);
+      expect(rerunCreated[0].eventType.value).toMatchObject({ instanceId: sourceDetachedId });
+    },
+    100000,
+  );
+
   for (const continueFirst of [false, true]) {
     minimumDaprRuntime(
       "1.19.0",
