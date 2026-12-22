@@ -874,11 +874,12 @@ function* orderWorkflow(ctx: WorkflowContext, order: unknown): any {
 }
 
 const client = new DaprWorkflowClient();
+const order = { id: "order-1", total: 42 };
 // After the input and instance ID come startAt, signal, ordering, then the priority.
 await client.scheduleNewWorkflow(
   orderWorkflow,
   order,
-  "order-1",
+  order.id,
   undefined,
   undefined,
   undefined,
