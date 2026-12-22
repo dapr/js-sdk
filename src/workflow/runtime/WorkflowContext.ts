@@ -132,6 +132,10 @@ export default class WorkflowContext {
   /**
    * Schedules an independent workflow (Dapr 1.19+). The completed task contains its
    * instance ID, not its output; completion and failure do not flow back to this workflow.
+   *
+   * On replay, the Nth call returns the instance ID that history recorded for the
+   * Nth detached workflow, also when `instanceId` is given. A rerun of this workflow
+   * runs under a new instance ID, so use the returned ID, not the one you passed.
    */
   public scheduleNewDetachedWorkflow<TInput = unknown>(
     workflow: TWorkflow | string,

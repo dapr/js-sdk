@@ -845,6 +845,10 @@ scheduling another instance. The returned ID is not confirmation that the runtim
 has started the workflow. Use `DaprWorkflowClient` outside the workflow to inspect
 or manage it independently.
 
+On replay, the Nth call returns the instance ID that history recorded for the
+Nth detached workflow, also when `instanceId` is given. A rerun of this workflow
+runs under a new instance ID, so use the returned ID, not the one you passed.
+
 Existing custom engine contexts do not need to implement the new method unless
 they support detached scheduling; the base implementation throws an explicit
 unsupported-operation error.

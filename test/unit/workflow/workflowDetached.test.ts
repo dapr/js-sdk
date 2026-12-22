@@ -26,10 +26,10 @@ import {
   newTaskScheduledEvent,
 } from "../../../src/workflow/engine/worker/protoHelpers";
 
-const created = (instanceId: string, eventId = 1) =>
+const created = (instanceId: string, eventId = 1, name = "") =>
   create(HistoryEventSchema, {
     eventId,
-    eventType: { case: "detachedWorkflowInstanceCreated", value: { instanceId } },
+    eventType: { case: "detachedWorkflowInstanceCreated", value: { instanceId, name } },
   });
 
 describe("detached workflows", () => {
@@ -269,6 +269,156 @@ describe("detached workflows", () => {
       [newExecutionStartedEvent("caller", "caller-id")],
       [created("original-id")],
     );
+    expect(result.actions).toHaveLength(1);
+    expect(result.actions[0].workflowActionType).toMatchObject({
+      case: "completeWorkflow",
+      value: { workflowStatus: OrchestrationStatus.FAILED, failureDetails: { errorType: "NonDeterminismError" } },
+    });
+  });
+
+  it("returns the recorded instance ID when history is replayed under a new instance ID", async () => {
+    const registry = new Registry();
+    registry.addNamedOrchestrator("caller", function* (ctx): Generator<Task<unknown>, unknown, unknown> {
+      const id = yield ctx.scheduleNewDetachedWorkflow("detached");
+      return yield ctx.callActivity("echo", id);
+    });
+    const result = await new OrchestrationExecutor(registry).execute(
+      "rerun-id",
+      [newExecutionStartedEvent("caller", "rerun-id"), created("recorded-id")],
+      [newEventRaisedEvent("unrelated")],
+    );
+    expect(result.actions).toHaveLength(1);
+    expect(result.actions[0].workflowActionType).toMatchObject({
+      case: "scheduleTask",
+      value: { name: "echo", input: '"recorded-id"' },
+    });
+  });
+
+  it("overrides an explicit instance ID with the recorded one on replay", async () => {
+    const registry = new Registry();
+    let seen: unknown;
+    registry.addNamedOrchestrator("caller", function* (ctx): Generator<Task<unknown>, unknown, unknown> {
+      seen = yield ctx.scheduleNewDetachedWorkflow("detached", undefined, ctx.newGuid());
+      return yield ctx.waitForExternalEvent("continue");
+    });
+    const result = await new OrchestrationExecutor(registry).execute(
+      "rerun-id",
+      [newExecutionStartedEvent("caller", "rerun-id"), created("recorded-id")],
+      [newEventRaisedEvent("unrelated")],
+    );
+    expect(seen).toBe("recorded-id");
+    expect(result.actions).toEqual([]);
+  });
+
+  it("computes a fresh instance ID for calls past the recorded ones", async () => {
+    const registry = new Registry();
+    let seen: unknown[] = [];
+    registry.addNamedOrchestrator("caller", function* (ctx) {
+      seen = [0, 1, 2].map(() => ctx.scheduleNewDetachedWorkflow("detached").getResult());
+      yield ctx.waitForExternalEvent("continue");
+    });
+    const executor = new OrchestrationExecutor(registry);
+    const unrelated = [newEventRaisedEvent("unrelated")];
+    const start = newExecutionStartedEvent("caller", "rerun-id");
+    await executor.execute("rerun-id", [], [start]);
+    const fresh = seen[2];
+    const result = await executor.execute(
+      "rerun-id",
+      [start, created("recorded-1", 1), created("recorded-2", 2)],
+      unrelated,
+    );
+    expect(seen).toEqual(["recorded-1", "recorded-2", fresh]);
+    expect(result.actions).toHaveLength(1);
+    expect(result.actions[0]).toMatchObject({
+      id: 3,
+      workflowActionType: { case: "createDetachedWorkflow", value: { instanceId: fresh } },
+    });
+  });
+
+  it("rejects the same duplicate call on replay as on the first execution", async () => {
+    const registry = new Registry();
+    const seen: string[] = [];
+    registry.addNamedOrchestrator("caller", function* (ctx) {
+      seen.length = 0;
+      seen.push(ctx.scheduleNewDetachedWorkflow("detached", undefined, "a").getResult());
+      try {
+        ctx.scheduleNewDetachedWorkflow("detached", undefined, "a");
+      } catch {
+        seen.push("rejected");
+      }
+      seen.push(ctx.scheduleNewDetachedWorkflow("detached", undefined, "b").getResult());
+      yield ctx.waitForExternalEvent("continue");
+    });
+    const result = await new OrchestrationExecutor(registry).execute(
+      "caller-id",
+      [newExecutionStartedEvent("caller", "caller-id"), created("a", 1), created("b", 2)],
+      [newEventRaisedEvent("unrelated")],
+    );
+    expect(seen).toEqual(["a", "rejected", "b"]);
+    expect(result.actions).toHaveLength(0);
+  });
+
+  it("keeps a call new when its created event is missing from history", async () => {
+    const registry = new Registry();
+    const seen: string[] = [];
+    registry.addNamedOrchestrator("caller", function* (ctx) {
+      seen.length = 0;
+      seen.push(ctx.scheduleNewDetachedWorkflow("detached", undefined, "first").getResult());
+      seen.push(ctx.scheduleNewDetachedWorkflow("detached", undefined, "second").getResult());
+      yield ctx.waitForExternalEvent("continue");
+    });
+    // The first spawn's dispatch failed, so only the second one (event ID 2) was recorded.
+    const result = await new OrchestrationExecutor(registry).execute(
+      "caller-id",
+      [newExecutionStartedEvent("caller", "caller-id"), created("second", 2)],
+      [newEventRaisedEvent("unrelated")],
+    );
+    expect(seen).toEqual(["first", "second"]);
+    expect(result.actions).toHaveLength(1);
+    expect(result.actions[0]).toMatchObject({
+      id: 1,
+      workflowActionType: { case: "createDetachedWorkflow", value: { instanceId: "first" } },
+    });
+  });
+
+  it("keeps later newGuid values stable when a recorded instance ID is used", async () => {
+    const registry = new Registry();
+    const seen: string[] = [];
+    registry.addNamedOrchestrator("caller", function* (ctx) {
+      ctx.scheduleNewDetachedWorkflow("detached");
+      seen.push(ctx.newGuid());
+      yield ctx.waitForExternalEvent("continue");
+    });
+    const executor = new OrchestrationExecutor(registry);
+    const unrelated = [newEventRaisedEvent("unrelated")];
+    const start = newExecutionStartedEvent("caller", "caller-id");
+    const first = await executor.execute("caller-id", [], [start]);
+    const action = first.actions[0].workflowActionType;
+    if (action.case !== "createDetachedWorkflow") throw new Error("Expected detached start");
+    const replay = await executor.execute("caller-id", [start, created(action.value.instanceId)], unrelated);
+    expect(replay.actions).toEqual([]);
+    expect(seen[1]).toBe(seen[0]);
+  });
+
+  it.each([
+    ["matching", "detached", true],
+    ["different", "other", false],
+    ["no", "", true],
+  ])("replays a recorded detached workflow with a %s name", async (_kind, name, ok) => {
+    const registry = new Registry();
+    registry.addNamedOrchestrator("caller", function* (ctx) {
+      ctx.scheduleNewDetachedWorkflow("detached");
+      yield ctx.waitForExternalEvent("continue");
+    });
+    const result = await new OrchestrationExecutor(registry).execute(
+      "rerun-id",
+      [newExecutionStartedEvent("caller", "rerun-id"), created("recorded-id", 1, name)],
+      [newEventRaisedEvent("unrelated")],
+    );
+    if (ok) {
+      expect(result.actions).toEqual([]);
+      return;
+    }
     expect(result.actions).toHaveLength(1);
     expect(result.actions[0].workflowActionType).toMatchObject({
       case: "completeWorkflow",

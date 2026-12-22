@@ -453,7 +453,15 @@ export class OrchestrationExecutor {
             `A previous execution scheduled a detached workflow with instanceId='${instanceId}', but the current execution doesn't have a matching detached workflow action.`,
           );
         }
+        const eventName = eventType.value.name;
+        const actionType = action.workflowActionType;
+        if (eventName && actionType.case === "createDetachedWorkflow" && actionType.value.name !== eventName) {
+          throw new NonDeterminismError(
+            `A previous execution scheduled detached workflow '${eventName}' with instanceId='${instanceId}', but the current execution is instead scheduling detached workflow '${actionType.value.name}'.`,
+          );
+        }
         delete ctx._pendingActions[action.id];
+        ctx._pendingDetachedRequestedIds.delete(instanceId);
         break;
       }
 
