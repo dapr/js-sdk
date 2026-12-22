@@ -448,7 +448,7 @@ describe("TaskHubWorker work-item dispatch", () => {
       stream.push({ ...activityItem(1), completionToken: "token" });
       await settle();
       expect(completeActivityTask).toHaveBeenCalledTimes(1);
-      expect(completeActivityTask.mock.calls[0][1]).toMatchObject({ timeoutMs: 30_000 });
+      expect(completeActivityTask.mock.calls[0][1]).toMatchObject({ headers: { "grpc-timeout": "30000m" } });
       // The first retry waits 0.5s, give or take 25 percent.
       await jest.advanceTimersByTimeAsync(625);
       await settle();

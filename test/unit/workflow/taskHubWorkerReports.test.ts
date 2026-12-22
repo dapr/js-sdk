@@ -12,18 +12,18 @@ limitations under the License.
 */
 
 import { create } from "@bufbuild/protobuf";
-import { Code, ConnectError } from "@connectrpc/connect";
+import { Code, ConnectError, type Interceptor } from "@connectrpc/connect";
 import { TaskHubWorker } from "../../../src/workflow/engine";
 import { WorkItemSchema, type WorkItem } from "../../../src/proto/dapr/proto/durabletask/v1/orchestrator_service_pb";
 import { OrchestrationStatus } from "../../../src/proto/dapr/proto/durabletask/v1/orchestration_pb";
 import { newExecutionStartedEvent } from "../../../src/workflow/engine/worker/protoHelpers";
-import { FakeSidecar, advance, waitFor } from "../../fixtures/FakeSidecar";
+import { FakeSidecar, advance, settleIo, waitFor } from "../../fixtures/FakeSidecar";
 
 jest.setTimeout(30_000);
 
-const activityItem = (completionToken: string, taskId = 1): WorkItem =>
+const activityItem = (completionToken: string, taskId = 1, name = "activity"): WorkItem =>
   create(WorkItemSchema, {
-    request: { case: "activityRequest", value: { name: "activity", taskId, workflowInstance: { instanceId: "wf" } } },
+    request: { case: "activityRequest", value: { name, taskId, workflowInstance: { instanceId: "wf" } } },
     completionToken,
   });
 
@@ -58,15 +58,29 @@ const healthPing = (): WorkItem => create(WorkItemSchema, { request: { case: "he
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Blocks the event loop for ms, as a long synchronous activity does: the timers that come due meanwhile run as
+ * soon as it is free, before the worker reads what arrived.
+ */
+const blockEventLoop = (ms: number) => jest.advanceTimersByTime(ms);
+
 type Kind = "activity" | "workflow";
 
 describe("TaskHubWorker reports against a fake sidecar", () => {
   let sidecar: FakeSidecar;
   let worker: TaskHubWorker | undefined;
 
-  const startWorker = async (options: { maxMessageSize?: number; result?: string } = {}) => {
-    worker = new TaskHubWorker(sidecar.address, undefined, false, options.maxMessageSize);
+  const startWorker = async (
+    options: { maxMessageSize?: number; result?: string; slow?: Promise<unknown>; interceptors?: Interceptor[] } = {},
+  ) => {
+    worker = new TaskHubWorker(sidecar.address, undefined, false, options.maxMessageSize, {
+      interceptors: options.interceptors,
+    });
     worker.registry.addNamedActivity("activity", () => options.result ?? "result");
+    worker.registry.addNamedActivity("slow", async () => {
+      await options.slow;
+      return "late";
+    });
     worker.registry.addNamedOrchestrator("workflow", () => options.result ?? "done");
     await worker.start();
     await waitFor(() => sidecar.streams.length === 1, "the first stream");
@@ -256,6 +270,28 @@ describe("TaskHubWorker reports against a fake sidecar", () => {
       expect(sidecar.streams[0].closedAt! - start).toBe(closedAt);
     },
   );
+
+  it("takes the answer to a report that a blocked event loop reads only after the report's deadline", async () => {
+    // Without a token, a report that seemed to fail would close the stream, and daprd would rerun the work.
+    let blocked = false;
+    // A synchronous activity that starts right after the report goes out holds the event loop for 30.5s.
+    const blockAfterReport: Interceptor = (next) => (req) => {
+      const answer = next(req);
+      if (req.method.name === "CompleteActivityTask" && !blocked) {
+        blocked = true;
+        blockEventLoop(30_500);
+      }
+      return answer;
+    };
+    await startWorker({ interceptors: [blockAfterReport] });
+    sidecar.deliver(1, activityItem(""));
+    await advance(5_000, () => sidecar.activityReports.length === 1);
+    await advance(5_000);
+    expect(blocked).toBe(true);
+    expect(sidecar.activityReports).toHaveLength(1);
+    expect(sidecar.streams).toHaveLength(1);
+    expect(sidecar.streams[0].closed).toBe(false);
+  });
 
   it.each<Kind>(["activity", "workflow"])(
     "makes one attempt at the %s report without a completion token, then closes the stream for a rerun",
@@ -459,6 +495,36 @@ describe("TaskHubWorker reports against a fake sidecar", () => {
     expect(sidecar.activityReports).toHaveLength(1);
   });
 
+  it("does not send the report of work without a token whose stream closed while it ran", async () => {
+    // daprd reruns that work, and without a token it could take this late report for another execution.
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    sidecar.answerActivity = failFirst(unavailable);
+    await startWorker({ slow });
+    sidecar.deliver(1, activityItem("", 2, "slow"));
+    sidecar.deliver(1, activityItem("", 1));
+    await advance(5_000, () => sidecar.streams[0].closedByWorker);
+    release();
+    await advance(5_000, () => sidecar.streams.length === 2);
+    await advance(5_000);
+    expect(sidecar.activityReports.map((report) => report.message.taskId)).toEqual([1]);
+  });
+
+  it("still sends the report of work without a token that ends while the worker stops", async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    await startWorker({ slow });
+    sidecar.deliver(1, activityItem("", 2, "slow"));
+    await advance(1_000);
+    let stopped = false;
+    const stopping = worker!.stop().then(() => (stopped = true));
+    await advance(1_000);
+    release();
+    await advance(5_000, () => stopped);
+    await stopping;
+    expect(sidecar.activityReports.map((report) => report.message.result)).toEqual(['"late"']);
+  });
+
   describe("reconnecting", () => {
     it("backs off a stream whose report failed soon after it opened, though retries kept it open past 10s", async () => {
       sidecar.answerActivity = unavailable;
@@ -533,7 +599,8 @@ describe("TaskHubWorker reports against a fake sidecar", () => {
       const start = await startWorker();
       sidecar.deliver(1, healthPing());
       await advance(200_000, () => sidecar.streams[0].closedByWorker, 1_000);
-      expect(sidecar.streams[0].closedAt! - start).toBe(75_000);
+      // 75s of silence, and the 1s every deadline waits before it acts.
+      expect(sidecar.streams[0].closedAt! - start).toBe(76_000);
       await advance(5_000, () => sidecar.streams.length === 2);
       expect(sidecar.streams).toHaveLength(2);
       expect(sidecar.streams[1].closed).toBe(false);
@@ -568,38 +635,29 @@ describe("TaskHubWorker reports against a fake sidecar", () => {
       const lastPing = Date.now();
       await advance(1_000);
       expect(sidecar.streams[0].closed).toBe(false);
-      // The pings came every 100s, so the stream is taken as dead after 250s of silence.
+      // The pings came every 100s, so the stream is taken as dead after 250s of silence (and 1s more).
       await advance(300_000, () => sidecar.streams[0].closedByWorker, 1_000);
-      expect(sidecar.streams[0].closedAt! - lastPing).toBe(250_000);
+      expect(sidecar.streams[0].closedAt! - lastPing).toBe(251_000);
     });
 
-    it("does not close a stream when a blocked event loop makes the watchdog's timer late", async () => {
-      let skew = 0;
-      const clock = performance.now.bind(performance);
-      jest.spyOn(performance, "now").mockImplementation(() => clock() + skew);
+    it("does not close a stream whose health ping a blocked event loop reads only after the watchdog's deadline", async () => {
       await startWorker();
-      // A synchronous activity that holds the event loop for 100s.
-      worker!.registry.addNamedActivity("block", () => {
-        skew += 100_000;
-        return "done";
-      });
       sidecar.deliver(1, healthPing());
-      await advance(10_000, undefined, 1_000);
-      sidecar.deliver(
-        1,
-        create(WorkItemSchema, {
-          request: {
-            case: "activityRequest",
-            value: { name: "block", taskId: 1, workflowInstance: { instanceId: "wf" } },
-          },
-          completionToken: "token",
-        }),
-      );
-      // The watchdog's timer fires 100s late, before the health ping that arrived meanwhile is read.
-      await advance(75_000, undefined, 1_000);
+      await advance(74_000, undefined, 1_000);
+      // The next health ping comes in time, but the event loop is held until 0.5s past the watchdog's deadline.
       sidecar.deliver(1, healthPing());
+      blockEventLoop(1_500);
       await advance(5_000, undefined, 1_000);
-      expect(sidecar.activityReports).toHaveLength(1);
+      expect(sidecar.streams).toHaveLength(1);
+      expect(sidecar.streams[0].closed).toBe(false);
+    });
+
+    it("keeps the connection when a blocked event loop reads the answer to a PING only after its timeout", async () => {
+      await startWorker();
+      await advance(1_000);
+      // Nothing arrives for 30s, so a PING goes out, and the event loop is held until 0.5s past the PING's 20s timeout.
+      blockEventLoop(49_500);
+      await advance(5_000);
       expect(sidecar.streams).toHaveLength(1);
       expect(sidecar.streams[0].closed).toBe(false);
     });
@@ -609,10 +667,28 @@ describe("TaskHubWorker reports against a fake sidecar", () => {
       sidecar = await FakeSidecar.start({ proxy: true });
       const start = await startWorker();
       sidecar.freezeConnections();
-      // An HTTP/2 PING after 30s without data goes unanswered for 30s, and the connection is closed.
+      // An HTTP/2 PING after 30s without data goes unanswered for 20s (and 1s more), and the connection is closed.
       await advance(120_000, () => sidecar.streams.length === 2, 1_000);
       expect(sidecar.streams).toHaveLength(2);
-      expect(sidecar.hellos[1] - start).toBeLessThanOrEqual(30_000 + 30_000 + 1_500 + 1_000);
+      expect(sidecar.hellos[1] - start).toBeLessThanOrEqual(30_000 + 20_000 + 1_000 + 1_500 + 1_000);
+      expect(sidecar.streams[1].closed).toBe(false);
+    });
+
+    it("reconnects before the hello's deadline when the connection died while no stream was open", async () => {
+      await sidecar.stop();
+      sidecar = await FakeSidecar.start({ proxy: true });
+      await startWorker();
+      // daprd ends the stream, and the connection goes half-open before the worker says hello on it again.
+      sidecar.streams[0].end();
+      await settleIo();
+      sidecar.freezeConnections();
+      const frozenAt = Date.now();
+      await advance(60_000, () => sidecar.streams.length === 2, 250);
+      expect(sidecar.streams).toHaveLength(2);
+      // After 1.25s of backoff, a hello on the dead connection fails when the PING sent with it goes unanswered for
+      // 20s (and 1s more), before the hello's own 30s deadline. After 2.5s more, a hello on a new connection works.
+      expect(sidecar.hellos).toHaveLength(2);
+      expect(sidecar.hellos[1] - frozenAt).toBeLessThanOrEqual(1_250 + 20_000 + 1_000 + 2_500 + 250);
       expect(sidecar.streams[1].closed).toBe(false);
     });
 

@@ -11,8 +11,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { createClient, type Client, type Interceptor } from "@connectrpc/connect";
-import { createGrpcTransport } from "@connectrpc/connect-node";
+import * as http2 from "node:http2";
+import { createClient, type CallOptions, type Client, type Interceptor } from "@connectrpc/connect";
+import { createGrpcTransport, Http2SessionManager } from "@connectrpc/connect-node";
 import { create } from "@bufbuild/protobuf";
 import { EmptySchema } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -60,16 +61,16 @@ const RECONNECT_BACKOFF_MAX_MS = 30_000;
 const HEALTHY_STREAM_MS = 10_000;
 const DRAIN_TIMEOUT_MS = 30_000;
 const HELLO_TIMEOUT_MS = 30_000;
-// HTTP/2 PINGs on the connection while no data arrives on it. daprd accepts one every 8s. A PING's answer is
-// read late when a synchronous activity blocks the event loop, so the timeout is long enough to allow for that.
+// HTTP/2 PINGs on the connection while no data arrives on it. daprd accepts one every 8s. The timeout, gRPC's
+// default, is shorter than a reconnect's hello deadline, so a hello over a dead connection fails on the PING.
 const KEEPALIVE_INTERVAL_MS = 30_000;
-const KEEPALIVE_TIMEOUT_MS = 30_000;
+const KEEPALIVE_TIMEOUT_MS = 20_000;
 // daprd 1.19 and later send a health ping on an idle work-item stream, every 30s by default. A stream on which
 // nothing has arrived for this many intervals is taken as dead.
 const HEALTH_PING_INTERVAL_MS = 30_000;
 const STREAM_SILENCE_INTERVALS = 2.5;
-// How late a timer may fire before the event loop is taken to have been blocked.
-const TIMER_LATENESS_MS = 1_000;
+// How long a Deadline waits, once it has passed, before it acts.
+const DEADLINE_GRACE_MS = 1_000;
 
 /** Stream rejections that no amount of reconnecting will fix. */
 function isDefinitiveStreamError(error: unknown): boolean {
@@ -88,6 +89,142 @@ interface WorkItemStream {
 }
 
 /**
+ * A deadline that allows for a blocked event loop. While a long synchronous activity holds the loop, what arrives
+ * waits unread, and once the loop is free Node runs the timers that came due before it reads the socket. So a
+ * Deadline acts only after a second, short timer: one turn of I/O at least comes between the two, and by then
+ * whatever arrived before the deadline has been read.
+ */
+class Deadline {
+  private timer?: ReturnType<typeof setTimeout>;
+
+  constructor(private readonly onPassed: () => void) {}
+
+  /** Starts the deadline ms from now, or starts it again. */
+  set(ms: number): void {
+    this.clear();
+    this.timer = setTimeout(() => {
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        this.onPassed();
+      }, DEADLINE_GRACE_MS);
+    }, ms);
+  }
+
+  clear(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+}
+
+/**
+ * Calls the sidecar with a deadline of ms. The sidecar gets it as the call's grpc-timeout, and the worker gives
+ * up on the call through a Deadline, rather than connect's own timer, so that an answer that came in time counts.
+ */
+async function withDeadline<T>(ms: number, call: (options: CallOptions) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const deadline = new Deadline(() =>
+    controller.abort(new ConnectError("the operation timed out", Code.DeadlineExceeded)),
+  );
+  deadline.set(ms);
+  try {
+    return await call({ signal: controller.signal, headers: { "grpc-timeout": `${ms}m` } });
+  } finally {
+    deadline.clear();
+  }
+}
+
+/**
+ * connect-node's HTTP/2 session manager, with its keepalive PINGs replaced by ones that allow for a blocked event
+ * loop. connect-node closes the connection when a PING's answer is read more than pingTimeoutMs after the PING
+ * went out, though the answer may have come at once and waited unread behind a long synchronous activity.
+ */
+class KeepaliveSessionManager {
+  readonly authority: string;
+  private readonly manager: Http2SessionManager;
+  private readonly keepalives = new WeakMap<http2.Http2Session, ConnectionKeepalive>();
+
+  constructor(baseUrl: string) {
+    // Without ping options, connect-node sends no PINGs of its own.
+    this.manager = new Http2SessionManager(baseUrl);
+    this.authority = this.manager.authority;
+  }
+
+  async request(
+    method: string,
+    path: string,
+    headers: http2.OutgoingHttpHeaders,
+    options: Omit<http2.ClientSessionRequestOptions, "signal">,
+  ): Promise<http2.ClientHttp2Stream> {
+    const stream = await this.manager.request(method, path, headers, options);
+    const session = stream.session;
+    if (session) {
+      let keepalive = this.keepalives.get(session);
+      if (!keepalive) {
+        keepalive = new ConnectionKeepalive(session);
+        this.keepalives.set(session, keepalive);
+      }
+      keepalive.opened(stream);
+    }
+    return stream;
+  }
+
+  notifyResponseByteRead(stream: http2.ClientHttp2Stream): void {
+    this.manager.notifyResponseByteRead(stream);
+    if (stream.session) this.keepalives.get(stream.session)?.alive();
+  }
+}
+
+/**
+ * Sends a PING on an HTTP/2 connection with open streams once nothing has arrived on it for KEEPALIVE_INTERVAL_MS,
+ * and when a stream opens on it after it had none, and closes the connection if no answer comes within
+ * KEEPALIVE_TIMEOUT_MS.
+ */
+class ConnectionKeepalive {
+  private streams = 0;
+  private interval?: ReturnType<typeof setTimeout>;
+  private readonly timeout: Deadline;
+
+  constructor(private readonly session: http2.Http2Session) {
+    this.timeout = new Deadline(() =>
+      session.destroy(new ConnectError("PING timed out", Code.Unavailable), http2.constants.NGHTTP2_CANCEL),
+    );
+    session.once("close", () => this.stop());
+  }
+
+  opened(stream: http2.ClientHttp2Stream): void {
+    // Nothing watched the connection while it had no open streams, and it may have died meanwhile: a reconnect's
+    // hello would wait out its deadline on it. Later requests show nothing about it and start no PING.
+    if (this.streams++ === 0) this.ping();
+    stream.once("response", () => this.alive());
+    stream.once("close", () => {
+      // A PING that goes unanswered still closes the connection, open streams or not.
+      if (--this.streams === 0) clearTimeout(this.interval);
+    });
+  }
+
+  /** Something arrived on the connection, so it works. */
+  alive(): void {
+    this.stop();
+    if (this.streams > 0) this.interval = setTimeout(() => this.ping(), KEEPALIVE_INTERVAL_MS);
+  }
+
+  private ping(): void {
+    if (this.session.destroyed || this.session.closed) return;
+    this.timeout.set(KEEPALIVE_TIMEOUT_MS);
+    // Node's round trip time for the PING is not used: it includes the time the answer waited unread.
+    this.session.ping((error) => {
+      if (error === null) this.alive();
+    });
+  }
+
+  private stop(): void {
+    clearTimeout(this.interval);
+    this.interval = undefined;
+    this.timeout.clear();
+  }
+}
+
+/**
  * Closes a work-item stream on which nothing has arrived for too long, as on a connection that went half-open
  * behind a proxy that still answers HTTP/2 PINGs. It arms only once daprd has sent a health ping on the stream:
  * an older daprd sends nothing on an idle stream. The limit is 2.5 times the longer of the default ping interval
@@ -97,11 +234,11 @@ class StreamWatchdog {
   private lastMessageAt: number;
   private longestGap = 0;
   private armed = false;
-  private timer?: ReturnType<typeof setTimeout>;
-  private dueAt = 0;
+  private readonly deadline: Deadline;
 
-  constructor(openedAt: number, private readonly onSilent: (lastMessageAt: number) => void) {
+  constructor(openedAt: number, onSilent: (lastMessageAt: number) => void) {
     this.lastMessageAt = openedAt;
+    this.deadline = new Deadline(() => onSilent(this.lastMessageAt));
   }
 
   received(healthPing: boolean): void {
@@ -109,33 +246,15 @@ class StreamWatchdog {
     this.longestGap = Math.max(this.longestGap, at - this.lastMessageAt);
     this.lastMessageAt = at;
     this.armed ||= healthPing;
-    if (this.armed) this.arm(this.limit());
+    if (this.armed) this.deadline.set(this.limit());
   }
 
   stop(): void {
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    this.deadline.clear();
   }
 
   private limit(): number {
     return STREAM_SILENCE_INTERVALS * Math.max(HEALTH_PING_INTERVAL_MS, this.longestGap);
-  }
-
-  private arm(ms: number): void {
-    clearTimeout(this.timer);
-    this.dueAt = now() + ms;
-    this.timer = setTimeout(() => this.check(), ms);
-  }
-
-  private check(): void {
-    // A timer that fires late means the event loop was blocked, by a long synchronous activity for example.
-    // Messages that arrived meanwhile are read only after timers run, so look again once they have been.
-    if (now() - this.dueAt > TIMER_LATENESS_MS) {
-      this.arm(TIMER_LATENESS_MS);
-      return;
-    }
-    this.timer = undefined;
-    this.onSilent(this.lastMessageAt);
   }
 }
 
@@ -144,7 +263,7 @@ interface Report {
   readonly describe: string;
   readonly completionToken: string;
   readonly workflowTurn: boolean;
-  send(timeoutMs: number): Promise<unknown>;
+  send(options: CallOptions): Promise<unknown>;
   /** The report that fails the task with the given error instead. */
   failTask(errorType: string, errorMessage: string): Report;
 }
@@ -263,8 +382,7 @@ export class TaskHubWorker {
       readMaxBytes: mapped.readMaxBytes ?? maxMessageSize,
       writeMaxBytes: mapped.writeMaxBytes ?? maxMessageSize,
       // Detects a dead connection under the work-item stream, which otherwise waits for data forever.
-      pingIntervalMs: KEEPALIVE_INTERVAL_MS,
-      pingTimeoutMs: KEEPALIVE_TIMEOUT_MS,
+      sessionManager: new KeepaliveSessionManager(baseUrl),
     });
 
     this.client = createClient(TaskHubSidecarService, transport);
@@ -563,13 +681,18 @@ export class TaskHubWorker {
     // A report that fails the task in place of a rejected one is the worker's own: once the stream has closed,
     // daprd reruns the work instead, and without a token this report could land on the rerun.
     if (replaced !== undefined && stopped()) return { kind: "stopped", error: replaced.error };
+    // Without a token, daprd matches a report by instance (and task ID) only. Once the stream has closed, daprd
+    // reruns the work, and this report could land on another execution. stop() still drains its reports.
+    if (!report.completionToken && stream.controller.signal.aborted && runSignal?.aborted !== true) {
+      return { kind: "stopped", error: new Error("the report has no completion token to tell it from the rerun") };
+    }
     const firstAttemptAt = now();
     const timeLeft = () => REPORT_RETRY_WINDOW_MS - (now() - firstAttemptAt);
     let backoff = REPORT_BACKOFF_INITIAL_MS;
     for (let attempt = 1; ; attempt++) {
       try {
         // Whole milliseconds: gRPC rejects a fractional grpc-timeout header.
-        await report.send(Math.floor(Math.min(REPORT_ATTEMPT_TIMEOUT_MS, timeLeft())));
+        await withDeadline(Math.floor(Math.min(REPORT_ATTEMPT_TIMEOUT_MS, timeLeft())), report.send);
         return { kind: "delivered" };
       } catch (error: unknown) {
         const kind = classifyReportFailure(error, report.workflowTurn);
@@ -683,7 +806,7 @@ export class TaskHubWorker {
       workflowTurn: true,
       // CompleteWorkflowTask only exists in Dapr >= 1.18; older runtimes route unknown
       // methods to the service-invocation proxy. CompleteOrchestratorTask works on all.
-      send: (timeoutMs) => this.client.completeOrchestratorTask(response, { timeoutMs }),
+      send: (options) => this.client.completeOrchestratorTask(response, options),
       failTask: (errorType, errorMessage) =>
         report(
           create(WorkflowResponseSchema, {
@@ -736,7 +859,7 @@ export class TaskHubWorker {
       describe: `activity response for '${req.name}#${req.taskId}' of orchestration ID '${instanceId}'`,
       completionToken,
       workflowTurn: false,
-      send: (timeoutMs) => this.client.completeActivityTask(response, { timeoutMs }),
+      send: (options) => this.client.completeActivityTask(response, options),
       failTask: (errorType, errorMessage) =>
         report(
           create(ActivityResponseSchema, {
