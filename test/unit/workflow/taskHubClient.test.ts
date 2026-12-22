@@ -20,12 +20,13 @@ import {
   RerunWorkflowFromEventRequestSchema,
   RerunWorkflowFromEventResponseSchema,
 } from "../../../src/proto/dapr/proto/durabletask/v1/orchestrator_service_pb";
-import type { RerunWorkflowFromEventOptions } from "../../../src";
+import { OrderingFailurePolicy, type RerunWorkflowFromEventOptions } from "../../../src";
 import { TaskHubClient } from "../../../src/workflow/engine";
 
 const mockClient = {
   getInstanceHistory: jest.fn(),
   rerunWorkflowFromEvent: jest.fn(),
+  startInstance: jest.fn(),
 };
 
 jest.mock("@connectrpc/connect", () => ({
@@ -138,5 +139,30 @@ describe("TaskHubClient workflow history", () => {
 
     await expect(client.rerunWorkflowFromEvent("source-instance", 7, { input })).rejects.toThrow(TypeError);
     expect(rerunWorkflowFromEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("TaskHubClient workflow ordering", () => {
+  const { startInstance } = mockClient;
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    startInstance.mockResolvedValue({ instanceId: "id" });
+  });
+
+  it("sends the ordering only when one is given", async () => {
+    const client = new TaskHubClient("localhost:50001");
+    await client.scheduleNewOrchestration("workflow", undefined, "a", undefined, undefined, {
+      key: "customer-orders",
+      onPredecessorFailure: OrderingFailurePolicy.BLOCK,
+    });
+    await client.scheduleNewOrchestration("workflow", undefined, "b", undefined, undefined, { key: "customer-orders" });
+    await client.scheduleNewOrchestration("workflow", undefined, "c");
+
+    const requests = startInstance.mock.calls.map((call) => call[0]);
+    expect(requests[0].ordering?.key).toBe("customer-orders");
+    expect(requests[0].ordering?.onPredecessorFailure).toBe(OrderingFailurePolicy.BLOCK);
+    expect(requests[1].ordering?.onPredecessorFailure).toBeUndefined();
+    expect(requests[2].ordering).toBeUndefined();
   });
 });

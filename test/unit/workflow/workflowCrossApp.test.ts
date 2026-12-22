@@ -69,31 +69,33 @@ describe("cross-app workflow tasks", () => {
     expect(context.getActions()[0].router).toMatchObject({ sourceAppID: "source", targetAppID: "destination" });
   });
 
-  it.each([HistoryPropagationScope.NONE, HistoryPropagationScope.OWN_HISTORY, HistoryPropagationScope.LINEAGE])(
-    "serializes routing and propagation scope %s for activities and both child aliases",
-    (propagationScope) => {
-      const context = new OrchestrationRuntimeContext("parent-id", "source");
-      const publicContext = new WorkflowContext(context);
-      const options = { targetAppId: "destination", propagationScope };
-      publicContext.callActivity("remoteActivity", { value: 42 }, options);
-      publicContext.callChildWorkflow("remoteChild", { value: 42 }, "child-id", options);
-      publicContext.callSubWorkflow("remoteChild", { value: 42 }, "sub-id", options);
+  it.each([
+    HistoryPropagationScope.NONE,
+    HistoryPropagationScope.OWN_HISTORY,
+    HistoryPropagationScope.LINEAGE,
+    HistoryPropagationScope.START_EVENT_ONLY,
+  ])("serializes routing and propagation scope %s for activities and both child aliases", (propagationScope) => {
+    const context = new OrchestrationRuntimeContext("parent-id", "source");
+    const publicContext = new WorkflowContext(context);
+    const options = { targetAppId: "destination", propagationScope };
+    publicContext.callActivity("remoteActivity", { value: 42 }, options);
+    publicContext.callChildWorkflow("remoteChild", { value: 42 }, "child-id", options);
+    publicContext.callSubWorkflow("remoteChild", { value: 42 }, "sub-id", options);
 
-      for (const action of context.getActions()) {
-        const decoded = fromBinary(WorkflowActionSchema, toBinary(WorkflowActionSchema, action));
-        expect(decoded.router).toMatchObject({ sourceAppID: "source", targetAppID: "destination" });
-        expect(decoded.workflowActionType.value).toMatchObject({
-          input: '{"value":42}',
-        });
-        if (
-          decoded.workflowActionType.case === "scheduleTask" ||
-          decoded.workflowActionType.case === "createChildWorkflow"
-        ) {
-          expect(decoded.workflowActionType.value.historyPropagationScope).toBe(propagationScope || undefined);
-        }
+    for (const action of context.getActions()) {
+      const decoded = fromBinary(WorkflowActionSchema, toBinary(WorkflowActionSchema, action));
+      expect(decoded.router).toMatchObject({ sourceAppID: "source", targetAppID: "destination" });
+      expect(decoded.workflowActionType.value).toMatchObject({
+        input: '{"value":42}',
+      });
+      if (
+        decoded.workflowActionType.case === "scheduleTask" ||
+        decoded.workflowActionType.case === "createChildWorkflow"
+      ) {
+        expect(decoded.workflowActionType.value.historyPropagationScope).toBe(propagationScope || undefined);
       }
-    },
-  );
+    }
+  });
 
   it("keeps legacy calls local with no propagation, and supports local propagation", () => {
     const context = new OrchestrationRuntimeContext("parent");

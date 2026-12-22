@@ -17,6 +17,7 @@ import { WorkflowState } from "./WorkflowState";
 import { generateEndpoint, getDaprApiToken, getFunctionName } from "../internal";
 import type { TWorkflow } from "../../types/workflow/Workflow.type";
 import type { WorkflowClientOptions } from "../../types/workflow/WorkflowClientOption";
+import type { WorkflowOrdering } from "../../types/workflow/WorkflowOrdering.type";
 import type { HistoryEvent } from "../../proto/dapr/proto/durabletask/v1/history_events_pb";
 import type {
   RerunWorkflowFromEventOptions,
@@ -46,17 +47,10 @@ export default class DaprWorkflowClient {
     instanceId?: string,
     startAt?: Date,
     signal?: AbortSignal,
+    ordering?: WorkflowOrdering,
   ): Promise<string> {
-    if (typeof workflow === "string") {
-      return await this._innerClient.scheduleNewOrchestration(workflow, input, instanceId, startAt, signal);
-    }
-    return await this._innerClient.scheduleNewOrchestration(
-      getFunctionName(workflow),
-      input,
-      instanceId,
-      startAt,
-      signal,
-    );
+    const name = typeof workflow === "string" ? workflow : getFunctionName(workflow);
+    return await this._innerClient.scheduleNewOrchestration(name, input, instanceId, startAt, signal, ordering);
   }
 
   public async terminateWorkflow(workflowInstanceId: string, output?: unknown, signal?: AbortSignal): Promise<void> {

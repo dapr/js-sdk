@@ -432,6 +432,14 @@ export declare type BackendWorkflowStateMetadata = Message<"durabletask.protos.b
    * @generated from field: uint64 externalSigningCertificateLength = 6;
    */
   externalSigningCertificateLength: bigint;
+
+  /**
+   * ordering is the instance's place in its ordering key's queue. Unset for
+   * an instance created without an ordering key.
+   *
+   * @generated from field: optional durabletask.protos.backend.v1.BackendWorkflowOrderingMetadata ordering = 7;
+   */
+  ordering?: BackendWorkflowOrderingMetadata | undefined;
 };
 
 /**
@@ -439,6 +447,45 @@ export declare type BackendWorkflowStateMetadata = Message<"durabletask.protos.b
  * Use `create(BackendWorkflowStateMetadataSchema)` to create a new message.
  */
 export declare const BackendWorkflowStateMetadataSchema: GenMessage<BackendWorkflowStateMetadata>;
+
+/**
+ * BackendWorkflowOrderingMetadata tracks a keyed instance in its ordering
+ * key's queue.
+ *
+ * @generated from message durabletask.protos.backend.v1.BackendWorkflowOrderingMetadata
+ */
+export declare type BackendWorkflowOrderingMetadata = Message<"durabletask.protos.backend.v1.BackendWorkflowOrderingMetadata"> & {
+  /**
+   * createExecutionId is the executionId of the ExecutionStartedEvent the
+   * instance was created with. It identifies the instance in the queue, and
+   * is kept across ContinueAsNew, which gives each generation a new
+   * executionId.
+   *
+   * @generated from field: string createExecutionId = 1;
+   */
+  createExecutionId: string;
+
+  /**
+   * released is set once the ordering key let the instance run.
+   *
+   * @generated from field: optional bool released = 2;
+   */
+  released?: boolean | undefined;
+
+  /**
+   * done is set once the ordering key acknowledged that the completed
+   * instance no longer holds it.
+   *
+   * @generated from field: optional bool done = 3;
+   */
+  done?: boolean | undefined;
+};
+
+/**
+ * Describes the message durabletask.protos.backend.v1.BackendWorkflowOrderingMetadata.
+ * Use `create(BackendWorkflowOrderingMetadataSchema)` to create a new message.
+ */
+export declare const BackendWorkflowOrderingMetadataSchema: GenMessage<BackendWorkflowOrderingMetadata>;
 
 /**
  * A signing identity's X.509 certificate, stored once and referenced by index
