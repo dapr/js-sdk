@@ -16,6 +16,8 @@ import type { OrderingFailurePolicy } from "../../proto/dapr/proto/durabletask/v
 /**
  * Queues a new workflow behind the other workflows of its app started with the same key: it stays pending and runs
  * only once each workflow started before it under the key has finished.
+ *
+ * Requires Dapr 1.20 or later. An older runtime ignores the ordering and starts the workflow straight away.
  */
 export type WorkflowOrdering = {
   /**

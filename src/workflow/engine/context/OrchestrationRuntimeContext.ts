@@ -603,7 +603,8 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
       propagationScope !== undefined &&
       propagationScope !== HistoryPropagationScope.NONE &&
       propagationScope !== HistoryPropagationScope.OWN_HISTORY &&
-      propagationScope !== HistoryPropagationScope.LINEAGE
+      propagationScope !== HistoryPropagationScope.LINEAGE &&
+      propagationScope !== HistoryPropagationScope.START_EVENT_ONLY
     ) {
       throw new RangeError("propagationScope must be a valid HistoryPropagationScope");
     }
