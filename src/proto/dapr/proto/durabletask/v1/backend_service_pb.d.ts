@@ -10,6 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
 import type { OrchestrationStatus, TaskFailureDetails, WorkflowInstance } from "./orchestration_pb.js";
 import type { HistoryEvent, PropagatedHistory } from "./history_events_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
+import type { SignatureAlgorithm } from "./attestation_pb.js";
 
 /**
  * Describes the file dapr/proto/durabletask/v1/backend_service.proto.
@@ -432,6 +433,14 @@ export declare type BackendWorkflowStateMetadata = Message<"durabletask.protos.b
    * @generated from field: uint64 externalSigningCertificateLength = 6;
    */
   externalSigningCertificateLength: bigint;
+
+  /**
+   * ordering is the instance's place in its ordering key's queue. Unset for
+   * an instance created without an ordering key.
+   *
+   * @generated from field: optional durabletask.protos.backend.v1.BackendWorkflowOrderingMetadata ordering = 7;
+   */
+  ordering?: BackendWorkflowOrderingMetadata | undefined;
 };
 
 /**
@@ -439,6 +448,45 @@ export declare type BackendWorkflowStateMetadata = Message<"durabletask.protos.b
  * Use `create(BackendWorkflowStateMetadataSchema)` to create a new message.
  */
 export declare const BackendWorkflowStateMetadataSchema: GenMessage<BackendWorkflowStateMetadata>;
+
+/**
+ * BackendWorkflowOrderingMetadata tracks a keyed instance in its ordering
+ * key's queue.
+ *
+ * @generated from message durabletask.protos.backend.v1.BackendWorkflowOrderingMetadata
+ */
+export declare type BackendWorkflowOrderingMetadata = Message<"durabletask.protos.backend.v1.BackendWorkflowOrderingMetadata"> & {
+  /**
+   * createExecutionId is the executionId of the ExecutionStartedEvent the
+   * instance was created with. It identifies the instance in the queue, and
+   * is kept across ContinueAsNew, which gives each generation a new
+   * executionId.
+   *
+   * @generated from field: string createExecutionId = 1;
+   */
+  createExecutionId: string;
+
+  /**
+   * released is set once the ordering key let the instance run.
+   *
+   * @generated from field: optional bool released = 2;
+   */
+  released?: boolean | undefined;
+
+  /**
+   * done is set once the ordering key acknowledged that the completed
+   * instance no longer holds it.
+   *
+   * @generated from field: optional bool done = 3;
+   */
+  done?: boolean | undefined;
+};
+
+/**
+ * Describes the message durabletask.protos.backend.v1.BackendWorkflowOrderingMetadata.
+ * Use `create(BackendWorkflowOrderingMetadataSchema)` to create a new message.
+ */
+export declare const BackendWorkflowOrderingMetadataSchema: GenMessage<BackendWorkflowOrderingMetadata>;
 
 /**
  * A signing identity's X.509 certificate, stored once and referenced by index
@@ -520,18 +568,41 @@ export declare type HistorySignature = Message<"durabletask.protos.backend.v1.Hi
   certificateIndex: bigint;
 
   /**
-   * Cryptographic signature over
-   * SHA-256(previousSignatureDigest || eventsDigest)
-   * using the private key corresponding to the referenced certificate.
-   * The algorithm is determined by the certificate's key type:
-   *   Ed25519: raw Ed25519 signature over the input bytes
-   *   ECDSA:   fixed-size r||s over SHA-256(input), each component
-   *            zero-padded to the curve byte length
-   *   RSA:     PKCS#1 v1.5 with SHA-256
+   * Cryptographic signature, made with the private key corresponding to the
+   * leaf of the referenced certificate, over the 32-byte value
+   *   input = SHA-256(previousSignatureDigest || eventsDigest || context)
+   * where context is empty for a workflow's own history. For a propagated
+   * history chunk it is the chunk's instance ID followed by its workflow
+   * name, each prefixed with its byte length as a big-endian uint64.
+   * The input is not hashed a second time by the signer. The algorithm is
+   * determined by the certificate's key type:
+   *   Ed25519: pure Ed25519 (RFC 8032) with input as the message; 64 bytes
+   *   ECDSA:   input used directly as the message hash; the signature is
+   *            the ASN.1 DER encoding of SEQUENCE { r INTEGER, s INTEGER }
+   *            (variable length, not fixed-size r||s)
+   *   RSA:     RSASSA-PKCS1-v1_5 with input used directly as the SHA-256
+   *            digest in the DigestInfo
+   *   ML-DSA:  pure ML-DSA-65 or ML-DSA-87 (FIPS 204) with input as the
+   *            message and an empty context string; 3309 or 4627 bytes.
+   *            ML-DSA-44 keys are not supported.
    *
    * @generated from field: bytes signature = 6;
    */
   signature: Uint8Array;
+
+  /**
+   * Algorithm that produced `signature`. Writers set it from the key type of
+   * the referenced certificate. Verifiers reject a signature whose value is
+   * set and differs from the algorithm implied by that key type. Unset
+   * (SIGNATURE_ALGORITHM_UNSPECIFIED) on signatures written before this field
+   * existed; verifiers then use the certificate's key type alone.
+   * This field is not part of the signature input. It is covered by the next
+   * signature's previousSignatureDigest, but on the newest signature nothing
+   * covers it, which is why it must be checked against the certificate.
+   *
+   * @generated from field: SignatureAlgorithm algorithm = 7;
+   */
+  algorithm: SignatureAlgorithm;
 };
 
 /**

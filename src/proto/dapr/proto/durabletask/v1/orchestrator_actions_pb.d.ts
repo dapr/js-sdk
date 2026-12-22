@@ -7,7 +7,7 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
-import type { HistoryPropagationScope, OrchestrationStatus, RetryParentInstanceInfo, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance } from "./orchestration_pb.js";
+import type { HistoryPropagationScope, OrchestrationStatus, Priority, RetryParentInstanceInfo, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance } from "./orchestration_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import type { HistoryEvent, TimerOriginActivityRetry, TimerOriginChildWorkflowRetry, TimerOriginCreateTimer, TimerOriginExternalEvent } from "./history_events_pb.js";
 
@@ -46,6 +46,13 @@ export declare type ScheduleTaskAction = Message<"ScheduleTaskAction"> & {
    * @generated from field: optional HistoryPropagationScope historyPropagationScope = 6;
    */
   historyPropagationScope?: HistoryPropagationScope | undefined;
+
+  /**
+   * The caller's priority for this activity. Unset inherits the workflow's.
+   *
+   * @generated from field: optional Priority priority = 7;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -96,6 +103,24 @@ export declare type CreateChildWorkflowAction = Message<"CreateChildWorkflowActi
    * @generated from field: optional RetryParentInstanceInfo retryParentInstanceInfo = 7;
    */
   retryParentInstanceInfo?: RetryParentInstanceInfo | undefined;
+
+  /**
+   * Names tags of the calling workflow's ExecutionStartedEvent that the
+   * child's ExecutionStartedEvent carries too, with the caller's values. A
+   * name the caller has no tag for is skipped. Without it the child starts
+   * with no tags. The runtime records the tags it copied on the resulting
+   * ChildWorkflowInstanceCreatedEvent.
+   *
+   * @generated from field: repeated string inheritedTags = 8;
+   */
+  inheritedTags: string[];
+
+  /**
+   * The caller's priority for the child. Unset inherits the parent's.
+   *
+   * @generated from field: optional Priority priority = 9;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -167,6 +192,13 @@ export declare type CreateDetachedWorkflowAction = Message<"CreateDetachedWorkfl
    * @generated from field: optional TraceContext parentTraceContext = 8;
    */
   parentTraceContext?: TraceContext | undefined;
+
+  /**
+   * The caller's priority for the detached workflow. Unset inherits nothing.
+   *
+   * @generated from field: optional Priority priority = 10;
+   */
+  priority?: Priority | undefined;
 };
 
 /**

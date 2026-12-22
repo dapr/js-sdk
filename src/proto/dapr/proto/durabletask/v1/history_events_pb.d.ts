@@ -7,7 +7,7 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
-import type { HistoryPropagationScope, OrchestrationStatus, ParentInstanceInfo, RerunParentInstanceInfo, RetryParentInstanceInfo, StalledReason, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowVersion } from "./orchestration_pb.js";
+import type { HistoryPropagationScope, OrchestrationStatus, ParentInstanceInfo, Priority, RerunParentInstanceInfo, RetryParentInstanceInfo, StalledReason, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowOrdering, WorkflowVersion } from "./orchestration_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import type { ActivityCompletionAttestation, ChildCompletionAttestation } from "./attestation_pb.js";
 
@@ -64,6 +64,21 @@ export declare type ExecutionStartedEvent = Message<"ExecutionStartedEvent"> & {
    * @generated from field: map<string, string> tags = 9;
    */
   tags: { [key: string]: string };
+
+  /**
+   * ordering is the CreateInstanceRequest.ordering the instance was created
+   * with, carried to every ContinueAsNew generation.
+   *
+   * @generated from field: optional WorkflowOrdering ordering = 10;
+   */
+  ordering?: WorkflowOrdering | undefined;
+
+  /**
+   * priority is what the instance was started with, kept across ContinueAsNew.
+   *
+   * @generated from field: optional Priority priority = 11;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -164,6 +179,13 @@ export declare type TaskScheduledEvent = Message<"TaskScheduledEvent"> & {
    * @generated from field: optional HistoryPropagationScope historyPropagationScope = 7;
    */
   historyPropagationScope?: HistoryPropagationScope | undefined;
+
+  /**
+   * The caller's priority for this activity. Unset inherits the workflow's.
+   *
+   * @generated from field: optional Priority priority = 8;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -317,6 +339,22 @@ export declare type ChildWorkflowInstanceCreatedEvent = Message<"ChildWorkflowIn
    * @generated from field: optional RetryParentInstanceInfo retryParentInstanceInfo = 8;
    */
   retryParentInstanceInfo?: RetryParentInstanceInfo | undefined;
+
+  /**
+   * Tags the child workflow was started with: the calling workflow's tags
+   * that CreateChildWorkflowAction.inheritedTags named. Persisted on the
+   * event so rerun can re-issue the child with the same tags.
+   *
+   * @generated from field: map<string, string> tags = 9;
+   */
+  tags: { [key: string]: string };
+
+  /**
+   * The caller's priority for the child. Unset inherits the parent's.
+   *
+   * @generated from field: optional Priority priority = 10;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -409,8 +447,10 @@ export declare const ChildWorkflowInstanceFailedEventSchema: GenMessage<ChildWor
  * DetachedWorkflowInstanceCreatedEvent records that a running workflow
  * created a new, detached workflow instance via CreateDetachedWorkflowAction.
  * The new workflow has no parent linkage (no completion or failure flows
- * back), so this event only stores a pointer to the spawned instance — the
- * inputs themselves are consumed directly from the action when scheduling.
+ * back), so this event stores the spawned instance's ID, workflow name and
+ * version, so the caller's history identifies which workflow it started. The
+ * app that runs it is in the history event's router. The input is not
+ * stored: it is consumed directly from the action when scheduling.
  * Replay matches on instanceId, so it is the same value the action carried.
  *
  * @generated from message DetachedWorkflowInstanceCreatedEvent
@@ -420,6 +460,30 @@ export declare type DetachedWorkflowInstanceCreatedEvent = Message<"DetachedWork
    * @generated from field: string instanceId = 1;
    */
   instanceId: string;
+
+  /**
+   * name of the spawned workflow, copied from
+   * CreateDetachedWorkflowAction.name. Empty in events written before this
+   * field was added.
+   *
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * version of the spawned workflow, copied from
+   * CreateDetachedWorkflowAction.version. Absent when the action set none.
+   *
+   * @generated from field: google.protobuf.StringValue version = 3;
+   */
+  version?: string | undefined;
+
+  /**
+   * The caller's priority, copied from CreateDetachedWorkflowAction.priority.
+   *
+   * @generated from field: optional Priority priority = 4;
+   */
+  priority?: Priority | undefined;
 };
 
 /**

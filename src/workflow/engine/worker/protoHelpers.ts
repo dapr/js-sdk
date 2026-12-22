@@ -19,10 +19,13 @@ import { createPropagatedHistoryView, type PropagatedHistoryView } from "../../r
 import { timestampFromDate, timestampDate, type Timestamp } from "@bufbuild/protobuf/wkt";
 import type {
   OrchestrationStatus,
+  Priority,
   TaskFailureDetails,
 } from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
 import {
   OrchestrationStatus as OrchestrationStatusEnum,
+  PriorityLevel,
+  PrioritySchema,
   TaskFailureDetailsSchema,
   WorkflowInstanceSchema,
   TaskRouterSchema,
@@ -66,7 +69,24 @@ export type RetryTimerOrigin =
   | { case: "activityRetry"; taskExecutionId: string }
   | { case: "childWorkflowRetry"; instanceId: string };
 
-type RoutingOptions = Pick<ActivityOptions, "targetAppId" | "propagationScope"> & { sourceAppId?: string };
+type RoutingOptions = Pick<ActivityOptions, "targetAppId" | "propagationScope"> & {
+  sourceAppId?: string;
+  priority?: Priority;
+};
+
+/**
+ * The Priority to send for a level: none when the level is unset or UNSPECIFIED. A level the enum does not have is
+ * rejected, so it never reaches the runtime.
+ */
+export function newPriority(level: PriorityLevel | undefined): Priority | undefined {
+  if (level == null || level === PriorityLevel.UNSPECIFIED) {
+    return undefined;
+  }
+  if (typeof level !== "number" || PriorityLevel[level] === undefined) {
+    throw new RangeError("priority must be a valid PriorityLevel");
+  }
+  return create(PrioritySchema, { priorityLevel: level });
+}
 
 export function decodePropagatedHistory(history?: HistoryMessage): PropagatedHistoryView | undefined {
   if (!history?.chunks.length) {
@@ -302,6 +322,7 @@ export function newScheduleTaskAction(
         input: encodedInput,
         taskExecutionId: taskExecutionId ?? "",
         historyPropagationScope: options?.propagationScope || undefined,
+        priority: options?.priority,
       }),
     },
   });
@@ -354,6 +375,7 @@ export function newCreateChildWorkflowAction(
         retryParentInstanceInfo: retryParentInstanceId
           ? create(RetryParentInstanceInfoSchema, { instanceID: retryParentInstanceId })
           : undefined,
+        priority: options?.priority,
       }),
     },
   });
@@ -379,6 +401,7 @@ export function newCreateDetachedWorkflowAction(
         instanceId,
         input: encodedInput,
         scheduledStartTimestamp: startAt === undefined ? undefined : dateToTimestamp(startAt),
+        priority: options?.priority,
       }),
     },
   });

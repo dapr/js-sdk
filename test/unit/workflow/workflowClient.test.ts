@@ -79,6 +79,8 @@ describe("DaprWorkflowClient", () => {
         "my-id",
         undefined,
         undefined,
+        undefined,
+        undefined,
       );
       expect(id).toBe("instance-123");
     });
@@ -94,8 +96,27 @@ describe("DaprWorkflowClient", () => {
         "id-1",
         new Date("2025-01-01"),
         undefined,
+        undefined,
+        undefined,
       );
       expect(id).toBe("instance-456");
+    });
+
+    it("should forward the ordering", async () => {
+      mockScheduleNewOrchestration.mockResolvedValue("ordered");
+      const ordering = { key: "customer-orders" };
+
+      await client.scheduleNewWorkflow("myWorkflow", undefined, "o-1", undefined, undefined, ordering);
+
+      expect(mockScheduleNewOrchestration).toHaveBeenCalledWith(
+        "myWorkflow",
+        undefined,
+        "o-1",
+        undefined,
+        undefined,
+        ordering,
+        undefined,
+      );
     });
 
     it("should schedule a workflow without optional parameters", async () => {
@@ -105,6 +126,8 @@ describe("DaprWorkflowClient", () => {
 
       expect(mockScheduleNewOrchestration).toHaveBeenCalledWith(
         "myWorkflow",
+        undefined,
+        undefined,
         undefined,
         undefined,
         undefined,
@@ -439,6 +462,8 @@ describe("DaprWorkflowClient", () => {
         undefined,
         undefined,
         signal,
+        undefined,
+        undefined,
       );
       await client.scheduleNewWorkflow(workflow, undefined, undefined, undefined, signal);
       expect(mockScheduleNewOrchestration).toHaveBeenLastCalledWith(
@@ -447,6 +472,8 @@ describe("DaprWorkflowClient", () => {
         undefined,
         undefined,
         signal,
+        undefined,
+        undefined,
       );
       await client.getWorkflowState("id", true, signal);
       expect(mockGetOrchestrationState).toHaveBeenLastCalledWith("id", true, signal);

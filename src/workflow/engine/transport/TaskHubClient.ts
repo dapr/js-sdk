@@ -33,11 +33,16 @@ import {
 } from "../../../proto/dapr/proto/durabletask/v1/orchestrator_service_pb";
 import type {
   OrchestrationStatus,
+  PriorityLevel,
   TaskFailureDetails,
 } from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
 import type { HistoryEvent } from "../../../proto/dapr/proto/durabletask/v1/history_events_pb";
-import { OrchestrationStatus as OrchestrationStatusEnum } from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
-import { timestampToDate } from "../worker/protoHelpers";
+import {
+  OrchestrationStatus as OrchestrationStatusEnum,
+  WorkflowOrderingSchema,
+} from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
+import type { WorkflowOrdering } from "../../../types/workflow/WorkflowOrdering.type";
+import { newPriority, timestampToDate } from "../worker/protoHelpers";
 import { Logger } from "../../../logger/Logger";
 import { IDaprSerializer } from "../../../serialization/IDaprSerializer";
 import { serializeWorkflowValue } from "../../../serialization/Serialization.util";
@@ -137,11 +142,14 @@ export class TaskHubClient {
     instanceId?: string,
     startAt?: Date,
     signal?: AbortSignal,
+    ordering?: WorkflowOrdering,
+    priority?: PriorityLevel,
   ): Promise<string> {
     const req = create(CreateInstanceRequestSchema, {
       name,
       instanceId: instanceId ?? randomUUID(),
       parentTraceContext: getWorkflowTraceContext(),
+      priority: newPriority(priority),
     });
 
     if (input !== undefined) {
@@ -154,6 +162,10 @@ export class TaskHubClient {
 
     if (startAt) {
       req.scheduledStartTimestamp = timestampFromDate(startAt);
+    }
+
+    if (ordering) {
+      req.ordering = create(WorkflowOrderingSchema, ordering);
     }
 
     this.logger.info(`Starting new ${name} instance with ID = ${req.instanceId}`);

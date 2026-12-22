@@ -11,9 +11,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import type { PriorityLevel } from "../../proto/dapr/proto/durabletask/v1/orchestration_pb";
+
 export interface DetachedWorkflowOptions {
   /** Allow reference inputs at a cross-app boundary; destination must support and access the store. */
   allowPayloadReferences?: boolean;
   /** Destination Dapr app ID. Omit to run in the calling application. */
   targetAppId?: string;
+  /**
+   * Priority level of the detached workflow. It has no parent to inherit from, so when omitted (or UNSPECIFIED) the
+   * Dapr configuration decides.
+   */
+  priority?: PriorityLevel;
 }

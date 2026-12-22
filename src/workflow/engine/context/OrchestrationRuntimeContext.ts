@@ -49,6 +49,7 @@ import {
   newSendEventAction,
   newEventRaisedEvent,
   newFailureDetails,
+  newPriority,
   type RetryTimerOrigin,
 } from "../worker/protoHelpers";
 
@@ -607,7 +608,7 @@ export class OrchestrationRuntimeContext extends OrchestrationContext {
     ) {
       throw new RangeError("propagationScope must be a valid HistoryPropagationScope");
     }
-    return { sourceAppId: this._appId, targetAppId, propagationScope };
+    return { sourceAppId: this._appId, targetAppId, propagationScope, priority: newPriority(options?.priority) };
   }
 
   private configurePayloadCall(id: number, options?: ActivityOptions): void {

@@ -7,10 +7,11 @@
 
 import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
-import type { OrchestrationStatus, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowState, WorkflowVersion } from "./orchestration_pb.js";
+import type { OrchestrationStatus, Priority, TaskFailureDetails, TaskRouter, TraceContext, WorkflowInstance, WorkflowOrdering, WorkflowState, WorkflowVersion } from "./orchestration_pb.js";
 import type { HistoryEvent, PropagatedHistory } from "./history_events_pb.js";
 import type { WorkflowAction } from "./orchestrator_actions_pb.js";
 import type { EmptySchema, Timestamp } from "@bufbuild/protobuf/wkt";
+import type { CreateWorkflowScheduleRequestSchema, CreateWorkflowScheduleResponseSchema, DeleteWorkflowScheduleRequestSchema, DeleteWorkflowScheduleResponseSchema, GetWorkflowScheduleRequestSchema, GetWorkflowScheduleResponseSchema, ListWorkflowSchedulesRequestSchema, ListWorkflowSchedulesResponseSchema, TriggerWorkflowScheduleRequestSchema, TriggerWorkflowScheduleResponseSchema } from "./workflow_schedule_pb.js";
 
 /**
  * Describes the file dapr/proto/durabletask/v1/orchestrator_service.proto.
@@ -310,6 +311,21 @@ export declare type CreateInstanceRequest = Message<"CreateInstanceRequest"> & {
    * @generated from field: optional TaskRouter router = 11;
    */
   router?: TaskRouter | undefined;
+
+  /**
+   * ordering, when set, runs the instance in FIFO order with the other
+   * instances of its key. Unset means unordered.
+   *
+   * @generated from field: optional WorkflowOrdering ordering = 12;
+   */
+  ordering?: WorkflowOrdering | undefined;
+
+  /**
+   * priority is the caller's priority. Host configuration may override it.
+   *
+   * @generated from field: optional Priority priority = 13;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -326,6 +342,16 @@ export declare type CreateInstanceResponse = Message<"CreateInstanceResponse"> &
    * @generated from field: string instanceId = 1;
    */
   instanceId: string;
+
+  /**
+   * staged is true when the sidecar accepted the operation but no workflow
+   * worker was connected to run it. The operation is saved and runs once a
+   * worker connects. False when the operation ran at once, and on sidecars
+   * that do not stage operations.
+   *
+   * @generated from field: bool staged = 2;
+   */
+  staged: boolean;
 };
 
 /**
@@ -419,11 +445,18 @@ export declare type RaiseEventRequest = Message<"RaiseEventRequest"> & {
 export declare const RaiseEventRequestSchema: GenMessage<RaiseEventRequest>;
 
 /**
- * No payload
- *
  * @generated from message RaiseEventResponse
  */
 export declare type RaiseEventResponse = Message<"RaiseEventResponse"> & {
+  /**
+   * staged is true when the sidecar accepted the operation but no workflow
+   * worker was connected to run it. The operation is saved and runs once a
+   * worker connects. False when the operation ran at once, and on sidecars
+   * that do not stage operations.
+   *
+   * @generated from field: bool staged = 1;
+   */
+  staged: boolean;
 };
 
 /**
@@ -467,11 +500,18 @@ export declare type TerminateRequest = Message<"TerminateRequest"> & {
 export declare const TerminateRequestSchema: GenMessage<TerminateRequest>;
 
 /**
- * No payload
- *
  * @generated from message TerminateResponse
  */
 export declare type TerminateResponse = Message<"TerminateResponse"> & {
+  /**
+   * staged is true when the sidecar accepted the operation but no workflow
+   * worker was connected to run it. The operation is saved and runs once a
+   * worker connects. False when the operation ran at once, and on sidecars
+   * that do not stage operations.
+   *
+   * @generated from field: bool staged = 1;
+   */
+  staged: boolean;
 };
 
 /**
@@ -510,11 +550,18 @@ export declare type SuspendRequest = Message<"SuspendRequest"> & {
 export declare const SuspendRequestSchema: GenMessage<SuspendRequest>;
 
 /**
- * No payload
- *
  * @generated from message SuspendResponse
  */
 export declare type SuspendResponse = Message<"SuspendResponse"> & {
+  /**
+   * staged is true when the sidecar accepted the operation but no workflow
+   * worker was connected to run it. The operation is saved and runs once a
+   * worker connects. False when the operation ran at once, and on sidecars
+   * that do not stage operations.
+   *
+   * @generated from field: bool staged = 1;
+   */
+  staged: boolean;
 };
 
 /**
@@ -553,11 +600,18 @@ export declare type ResumeRequest = Message<"ResumeRequest"> & {
 export declare const ResumeRequestSchema: GenMessage<ResumeRequest>;
 
 /**
- * No payload
- *
  * @generated from message ResumeResponse
  */
 export declare type ResumeResponse = Message<"ResumeResponse"> & {
+  /**
+   * staged is true when the sidecar accepted the operation but no workflow
+   * worker was connected to run it. The operation is saved and runs once a
+   * worker connects. False when the operation ran at once, and on sidecars
+   * that do not stage operations.
+   *
+   * @generated from field: bool staged = 1;
+   */
+  staged: boolean;
 };
 
 /**
@@ -840,6 +894,16 @@ export declare type RerunWorkflowFromEventResponse = Message<"RerunWorkflowFromE
    * @generated from field: string newInstanceID = 1;
    */
   newInstanceID: string;
+
+  /**
+   * staged is true when the sidecar accepted the operation but no workflow
+   * worker was connected to run it. The operation is saved and runs once a
+   * worker connects. False when the operation ran at once, and on sidecars
+   * that do not stage operations.
+   *
+   * @generated from field: bool staged = 2;
+   */
+  staged: boolean;
 };
 
 /**
@@ -870,6 +934,14 @@ export declare type ListInstanceIDsRequest = Message<"ListInstanceIDsRequest"> &
    * @generated from field: optional uint32 pageSize = 2;
    */
   pageSize?: number | undefined;
+
+  /**
+   * instanceIdPrefix, when set, returns only the instances whose ID starts
+   * with it.
+   *
+   * @generated from field: optional string instanceIdPrefix = 3;
+   */
+  instanceIdPrefix?: string | undefined;
 };
 
 /**
@@ -976,6 +1048,21 @@ export enum WorkerCapability {
    * @generated from enum value: WORKER_CAPABILITY_HEALTH_PING = 3;
    */
   HEALTH_PING = 3,
+
+  /**
+   * Indicates that the worker keeps receiving and running workflow work
+   * items while its CompleteActivityTask calls are outstanding. The service
+   * may then answer CompleteActivityTask for an activity dispatched on this
+   * stream only once the result is recorded in the workflow that scheduled
+   * it. Recording the result can wait for that workflow's current turn, so
+   * a worker that runs activities and workflows on one bounded pool must
+   * not advertise this: every thread could wait on a turn that has no
+   * thread left to run on. Workers that do not advertise this are answered
+   * as soon as the result is accepted.
+   *
+   * @generated from enum value: WORKER_CAPABILITY_ACTIVITY_COMPLETION_WAITS_FOR_SAVE = 4;
+   */
+  ACTIVITY_COMPLETION_WAITS_FOR_SAVE = 4,
 }
 
 /**
@@ -1147,6 +1234,49 @@ export declare const TaskHubSidecarService: GenService<{
     methodKind: "unary";
     input: typeof GetInstanceHistoryRequestSchema;
     output: typeof GetInstanceHistoryResponseSchema;
+  },
+  /**
+   * Workflow schedules start a workflow on a cron schedule. See
+   * workflow_schedule.proto.
+   *
+   * @generated from rpc TaskHubSidecarService.CreateWorkflowSchedule
+   */
+  createWorkflowSchedule: {
+    methodKind: "unary";
+    input: typeof CreateWorkflowScheduleRequestSchema;
+    output: typeof CreateWorkflowScheduleResponseSchema;
+  },
+  /**
+   * @generated from rpc TaskHubSidecarService.GetWorkflowSchedule
+   */
+  getWorkflowSchedule: {
+    methodKind: "unary";
+    input: typeof GetWorkflowScheduleRequestSchema;
+    output: typeof GetWorkflowScheduleResponseSchema;
+  },
+  /**
+   * @generated from rpc TaskHubSidecarService.ListWorkflowSchedules
+   */
+  listWorkflowSchedules: {
+    methodKind: "unary";
+    input: typeof ListWorkflowSchedulesRequestSchema;
+    output: typeof ListWorkflowSchedulesResponseSchema;
+  },
+  /**
+   * @generated from rpc TaskHubSidecarService.DeleteWorkflowSchedule
+   */
+  deleteWorkflowSchedule: {
+    methodKind: "unary";
+    input: typeof DeleteWorkflowScheduleRequestSchema;
+    output: typeof DeleteWorkflowScheduleResponseSchema;
+  },
+  /**
+   * @generated from rpc TaskHubSidecarService.TriggerWorkflowSchedule
+   */
+  triggerWorkflowSchedule: {
+    methodKind: "unary";
+    input: typeof TriggerWorkflowScheduleRequestSchema;
+    output: typeof TriggerWorkflowScheduleResponseSchema;
   },
 }>;
 

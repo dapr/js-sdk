@@ -17,6 +17,8 @@ import { WorkflowState } from "./WorkflowState";
 import { generateEndpoint, getDaprApiToken, getFunctionName } from "../internal";
 import type { TWorkflow } from "../../types/workflow/Workflow.type";
 import type { WorkflowClientOptions } from "../../types/workflow/WorkflowClientOption";
+import type { WorkflowOrdering } from "../../types/workflow/WorkflowOrdering.type";
+import type { PriorityLevel } from "../../proto/dapr/proto/durabletask/v1/orchestration_pb";
 import type { HistoryEvent } from "../../proto/dapr/proto/durabletask/v1/history_events_pb";
 import type {
   RerunWorkflowFromEventOptions,
@@ -40,22 +42,31 @@ export default class DaprWorkflowClient {
     );
   }
 
+  /**
+   * Starts a new workflow instance and returns its instance ID.
+   *
+   * @param priority The workflow's priority level, which its activities and child workflows inherit unless a call
+   *   sets its own. Omit it, or pass UNSPECIFIED, to let the Dapr configuration decide. A Configuration entry for the
+   *   workflow's name wins over it.
+   */
   public async scheduleNewWorkflow(
     workflow: TWorkflow | string,
     input?: unknown,
     instanceId?: string,
     startAt?: Date,
     signal?: AbortSignal,
+    ordering?: WorkflowOrdering,
+    priority?: PriorityLevel,
   ): Promise<string> {
-    if (typeof workflow === "string") {
-      return await this._innerClient.scheduleNewOrchestration(workflow, input, instanceId, startAt, signal);
-    }
+    const name = typeof workflow === "string" ? workflow : getFunctionName(workflow);
     return await this._innerClient.scheduleNewOrchestration(
-      getFunctionName(workflow),
+      name,
       input,
       instanceId,
       startAt,
       signal,
+      ordering,
+      priority,
     );
   }
 

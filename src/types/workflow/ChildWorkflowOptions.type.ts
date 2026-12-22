@@ -12,7 +12,7 @@ limitations under the License.
 */
 
 import type { RetryPolicy } from "./RetryPolicy.type";
-import type { HistoryPropagationScope } from "../../proto/dapr/proto/durabletask/v1/orchestration_pb";
+import type { HistoryPropagationScope, PriorityLevel } from "../../proto/dapr/proto/durabletask/v1/orchestration_pb";
 
 export interface ChildWorkflowOptions {
   /** Allow reference inputs at a cross-app boundary; destination must support and access the store. */
@@ -24,4 +24,6 @@ export interface ChildWorkflowOptions {
   targetAppId?: string;
   /** Ancestor history to share with the callee. Defaults to NONE. */
   propagationScope?: HistoryPropagationScope;
+  /** Priority level of the child workflow. Omit, or pass UNSPECIFIED, to inherit the parent's. */
+  priority?: PriorityLevel;
 }
