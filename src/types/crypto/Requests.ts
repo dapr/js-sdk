@@ -18,7 +18,9 @@ export type EncryptRequest = {
   keyName: string;
   /**
    * Key wrapping algorithm to use. Required.
-   * "MLKEM768-X25519" and "MLKEM1024-P384" are post-quantum hybrid key wrap algorithms and require a Dapr runtime version that supports them.
+   * "MLKEM768-X25519" and "MLKEM1024-P384" are post-quantum hybrid key wrap algorithms.
+   * They require a Dapr runtime version that supports them, and a crypto component that
+   * supports them, such as crypto.dapr.localstorage or crypto.dapr.kubernetes.secrets.
    */
   keyWrapAlgorithm:
     | "A256KW"
