@@ -33,6 +33,7 @@ import {
 } from "../../../proto/dapr/proto/durabletask/v1/orchestrator_service_pb";
 import type {
   OrchestrationStatus,
+  PriorityLevel,
   TaskFailureDetails,
 } from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
 import type { HistoryEvent } from "../../../proto/dapr/proto/durabletask/v1/history_events_pb";
@@ -41,7 +42,7 @@ import {
   WorkflowOrderingSchema,
 } from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
 import type { WorkflowOrdering } from "../../../types/workflow/WorkflowOrdering.type";
-import { timestampToDate } from "../worker/protoHelpers";
+import { newPriority, timestampToDate } from "../worker/protoHelpers";
 import { Logger } from "../../../logger/Logger";
 import { IDaprSerializer } from "../../../serialization/IDaprSerializer";
 import { serializeWorkflowValue } from "../../../serialization/Serialization.util";
@@ -142,11 +143,13 @@ export class TaskHubClient {
     startAt?: Date,
     signal?: AbortSignal,
     ordering?: WorkflowOrdering,
+    priority?: PriorityLevel,
   ): Promise<string> {
     const req = create(CreateInstanceRequestSchema, {
       name,
       instanceId: instanceId ?? randomUUID(),
       parentTraceContext: getWorkflowTraceContext(),
+      priority: newPriority(priority),
     });
 
     if (input !== undefined) {

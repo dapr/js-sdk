@@ -35,7 +35,8 @@ For **building** a new version, we:
 PR this change into the right release branch, e.g. `release-3.4.0`. Merging to `master` branch should happen last.
 
 The proto snapshots are pinned to dapr/dapr commit `6801e6d54e908e0f7625e2a467d40359c3eb77d6`
-and dapr/durabletask-protobuf tag `v0.8.0`.
+and dapr/durabletask-protobuf commit `f4ebd794a23a756985a199e91a4dd484b07447f5` (main after `v0.8.0`: no tag has the
+per-call priority fields yet).
 To fetch another tag, branch, or commit, set `DAPR_VERSION` before running the fetcher
 (for example, `$env:DAPR_VERSION = "master"` in PowerShell).
 The fetcher updates both `dapr/proto` and the packaged sources in `src/proto/dapr/proto`,

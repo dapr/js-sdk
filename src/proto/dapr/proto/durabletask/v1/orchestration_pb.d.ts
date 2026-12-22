@@ -57,13 +57,6 @@ export declare type Priority = Message<"Priority"> & {
    * @generated from field: optional PriorityLevel priorityLevel = 1;
    */
   priorityLevel?: PriorityLevel | undefined;
-
-  /**
-   * fairnessWeight is 1 to 1000.
-   *
-   * @generated from field: optional uint32 fairnessWeight = 2;
-   */
-  fairnessWeight?: number | undefined;
 };
 
 /**

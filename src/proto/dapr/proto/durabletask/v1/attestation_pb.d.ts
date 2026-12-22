@@ -129,6 +129,17 @@ export declare type ChildCompletionAttestation = Message<"ChildCompletionAttesta
    * @generated from field: bytes signature = 2;
    */
   signature: Uint8Array;
+
+  /**
+   * Algorithm that produced `signature`. Same rules as
+   * HistorySignature.algorithm: set by the signer from its certificate's
+   * key type, rejected by verifiers when set and different from that key
+   * type, unset on attestations written before this field existed. Not
+   * covered by the signature.
+   *
+   * @generated from field: SignatureAlgorithm algorithm = 3;
+   */
+  algorithm: SignatureAlgorithm;
 };
 
 /**
@@ -237,6 +248,14 @@ export declare type ActivityCompletionAttestation = Message<"ActivityCompletionA
    * @generated from field: bytes signature = 2;
    */
   signature: Uint8Array;
+
+  /**
+   * Algorithm that produced `signature`. See
+   * ChildCompletionAttestation.algorithm.
+   *
+   * @generated from field: SignatureAlgorithm algorithm = 3;
+   */
+  algorithm: SignatureAlgorithm;
 };
 
 /**
@@ -286,6 +305,67 @@ export declare type ExternalSigningCertificate = Message<"ExternalSigningCertifi
  * Use `create(ExternalSigningCertificateSchema)` to create a new message.
  */
 export declare const ExternalSigningCertificateSchema: GenMessage<ExternalSigningCertificate>;
+
+/**
+ * Algorithm that produced a signature in HistorySignature (see
+ * backend_service.proto) or in an attestation wrapper. The value must agree
+ * with the key type of the signer's leaf certificate. In every case the
+ * message handed to the algorithm is the 32-byte SHA-256 signature input.
+ *
+ * @generated from enum SignatureAlgorithm
+ */
+export enum SignatureAlgorithm {
+  /**
+   * Not recorded (signatures written before this field existed). The
+   * algorithm is the one implied by the certificate's key type.
+   *
+   * @generated from enum value: SIGNATURE_ALGORITHM_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Pure Ed25519 (RFC 8032) over the input.
+   *
+   * @generated from enum value: SIGNATURE_ALGORITHM_ED25519 = 1;
+   */
+  ED25519 = 1,
+
+  /**
+   * ECDSA with the input used directly as the message hash; signature is
+   * ASN.1 DER SEQUENCE { r INTEGER, s INTEGER }.
+   *
+   * @generated from enum value: SIGNATURE_ALGORITHM_ECDSA_SHA256_ASN1 = 2;
+   */
+  ECDSA_SHA256_ASN1 = 2,
+
+  /**
+   * RSASSA-PKCS1-v1_5 with the input used directly as the SHA-256 digest.
+   *
+   * @generated from enum value: SIGNATURE_ALGORITHM_RSA_PKCS1V15_SHA256 = 3;
+   */
+  RSA_PKCS1V15_SHA256 = 3,
+
+  /**
+   * Pure ML-DSA-65 (FIPS 204, not HashML-DSA) with the input as the
+   * message and an empty context string; 3309 bytes.
+   *
+   * @generated from enum value: SIGNATURE_ALGORITHM_MLDSA65 = 4;
+   */
+  MLDSA65 = 4,
+
+  /**
+   * Pure ML-DSA-87 (FIPS 204, not HashML-DSA) with the input as the
+   * message and an empty context string; 4627 bytes.
+   *
+   * @generated from enum value: SIGNATURE_ALGORITHM_MLDSA87 = 5;
+   */
+  MLDSA87 = 5,
+}
+
+/**
+ * Describes the enum SignatureAlgorithm.
+ */
+export declare const SignatureAlgorithmSchema: GenEnum<SignatureAlgorithm>;
 
 /**
  * Terminal state of a child workflow at the moment of attestation.

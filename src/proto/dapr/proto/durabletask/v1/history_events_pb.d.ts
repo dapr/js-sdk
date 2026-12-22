@@ -179,6 +179,13 @@ export declare type TaskScheduledEvent = Message<"TaskScheduledEvent"> & {
    * @generated from field: optional HistoryPropagationScope historyPropagationScope = 7;
    */
   historyPropagationScope?: HistoryPropagationScope | undefined;
+
+  /**
+   * The caller's priority for this activity. Unset inherits the workflow's.
+   *
+   * @generated from field: optional Priority priority = 8;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -332,6 +339,22 @@ export declare type ChildWorkflowInstanceCreatedEvent = Message<"ChildWorkflowIn
    * @generated from field: optional RetryParentInstanceInfo retryParentInstanceInfo = 8;
    */
   retryParentInstanceInfo?: RetryParentInstanceInfo | undefined;
+
+  /**
+   * Tags the child workflow was started with: the calling workflow's tags
+   * that CreateChildWorkflowAction.inheritedTags named. Persisted on the
+   * event so rerun can re-issue the child with the same tags.
+   *
+   * @generated from field: map<string, string> tags = 9;
+   */
+  tags: { [key: string]: string };
+
+  /**
+   * The caller's priority for the child. Unset inherits the parent's.
+   *
+   * @generated from field: optional Priority priority = 10;
+   */
+  priority?: Priority | undefined;
 };
 
 /**
@@ -454,6 +477,13 @@ export declare type DetachedWorkflowInstanceCreatedEvent = Message<"DetachedWork
    * @generated from field: google.protobuf.StringValue version = 3;
    */
   version?: string | undefined;
+
+  /**
+   * The caller's priority, copied from CreateDetachedWorkflowAction.priority.
+   *
+   * @generated from field: optional Priority priority = 4;
+   */
+  priority?: Priority | undefined;
 };
 
 /**

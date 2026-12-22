@@ -80,6 +80,7 @@ describe("DaprWorkflowClient", () => {
         undefined,
         undefined,
         undefined,
+        undefined,
       );
       expect(id).toBe("instance-123");
     });
@@ -94,6 +95,7 @@ describe("DaprWorkflowClient", () => {
         "input",
         "id-1",
         new Date("2025-01-01"),
+        undefined,
         undefined,
         undefined,
       );
@@ -113,6 +115,7 @@ describe("DaprWorkflowClient", () => {
         undefined,
         undefined,
         ordering,
+        undefined,
       );
     });
 
@@ -123,6 +126,7 @@ describe("DaprWorkflowClient", () => {
 
       expect(mockScheduleNewOrchestration).toHaveBeenCalledWith(
         "myWorkflow",
+        undefined,
         undefined,
         undefined,
         undefined,
@@ -459,6 +463,7 @@ describe("DaprWorkflowClient", () => {
         undefined,
         signal,
         undefined,
+        undefined,
       );
       await client.scheduleNewWorkflow(workflow, undefined, undefined, undefined, signal);
       expect(mockScheduleNewOrchestration).toHaveBeenLastCalledWith(
@@ -467,6 +472,7 @@ describe("DaprWorkflowClient", () => {
         undefined,
         undefined,
         signal,
+        undefined,
         undefined,
       );
       await client.getWorkflowState("id", true, signal);

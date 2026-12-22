@@ -849,6 +849,53 @@ Existing custom engine contexts do not need to implement the new method unless
 they support detached scheduling; the base implementation throws an explicit
 unsupported-operation error.
 
+## Workflow priority
+
+A workflow's work can be given a priority level, so that a busy Dapr runtime serves
+it before or after other waiting work. The levels are the `PriorityLevel` values
+`BACKGROUND`, `LOW`, `NORMAL`, `HIGH` and `CRITICAL`; `UNSPECIFIED` is the same as
+leaving the level out. There is no fairness weight here: weights come from the Dapr
+Configuration only.
+
+- `DaprWorkflowClient.scheduleNewWorkflow` takes the workflow's level as its last
+  argument, after `ordering`.
+- `callActivity`, `callChildWorkflow` (and `callSubWorkflow`) and
+  `scheduleNewDetachedWorkflow` take a level as `priority` in their options.
+
+```typescript
+import { DaprWorkflowClient, PriorityLevel, WorkflowContext } from "@dapr/dapr";
+
+function* orderWorkflow(ctx: WorkflowContext, order: unknown): any {
+  yield ctx.callActivity("chargeCard", order, { priority: PriorityLevel.HIGH });
+  yield ctx.callChildWorkflow("shipOrder", order, undefined, { priority: PriorityLevel.LOW });
+  yield ctx.scheduleNewDetachedWorkflow("sendSurvey", order, undefined, undefined, {
+    priority: PriorityLevel.BACKGROUND,
+  });
+}
+
+const client = new DaprWorkflowClient();
+// After the input and instance ID come startAt, signal, ordering, then the priority.
+await client.scheduleNewWorkflow(
+  orderWorkflow,
+  order,
+  "order-1",
+  undefined,
+  undefined,
+  undefined,
+  PriorityLevel.NORMAL,
+);
+```
+
+An activity or child workflow called without a level inherits the calling
+workflow's. A detached workflow has no parent, so without a level it inherits
+nothing and the Configuration decides. A Configuration entry for the called name
+still wins over any level set in code. Retries keep the call's level.
+
+A value that is not a `PriorityLevel` throws a `RangeError` before anything is
+sent: in workflow code it fails the workflow like any other error thrown there.
+The per-call levels take effect with a Dapr runtime that includes per-call
+priority (dapr/dapr#11308); an older runtime does not act on them.
+
 ## Workflow cancellation and timeouts
 
 `WorkflowContext.createTimer` and `waitForExternalEvent` return a `CancellableTask`.

@@ -50,7 +50,11 @@ import { ActivityOptions } from "./types/workflow/ActivityOptions.type";
 import { ChildWorkflowOptions } from "./types/workflow/ChildWorkflowOptions.type";
 import { DetachedWorkflowOptions } from "./types/workflow/DetachedWorkflowOptions.type";
 import { WorkflowOrdering } from "./types/workflow/WorkflowOrdering.type";
-import { HistoryPropagationScope, OrderingFailurePolicy } from "./proto/dapr/proto/durabletask/v1/orchestration_pb";
+import {
+  HistoryPropagationScope,
+  OrderingFailurePolicy,
+  PriorityLevel,
+} from "./proto/dapr/proto/durabletask/v1/orchestration_pb";
 import { Task, TaskCanceledError, TaskTimeoutError } from "./workflow/engine/task";
 import { ExternalEventOptions } from "./types/workflow/ExternalEventOptions.type";
 import { WorkflowFailureDetails } from "./workflow/client/WorkflowFailureDetails";
@@ -99,6 +103,7 @@ export {
   DetachedWorkflowOptions,
   WorkflowOrdering,
   OrderingFailurePolicy,
+  PriorityLevel,
   HistoryPropagationScope,
   Task,
   TaskCanceledError,
