@@ -93,6 +93,15 @@ describe("HTTP crypto", () => {
     expect(params?.agent).toBeInstanceOf(Agent);
   });
 
+  it.each(["MLKEM768-X25519", "MLKEM1024-P384"] as const)(
+    "passes the post-quantum hybrid key wrap algorithm %s through unchanged",
+    async (keyWrapAlgorithm) => {
+      await client.crypto.encrypt("data", { ...options, keyWrapAlgorithm });
+      const headers = new Headers(request.mock.calls[0][1]?.headers);
+      expect(headers.get("dapr-key-wrap-algorithm")).toBe(keyWrapAlgorithm);
+    },
+  );
+
   it("omits unspecified encryption headers and preserves an explicit false option", async () => {
     await client.crypto.encrypt("data", options);
     const headers = new Headers(request.mock.calls[0][1]?.headers);
