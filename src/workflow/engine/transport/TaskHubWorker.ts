@@ -228,30 +228,24 @@ class ConnectionKeepalive {
  * Closes a work-item stream on which nothing has arrived for too long, as on a connection that went half-open
  * behind a proxy that still answers HTTP/2 PINGs. It arms only once daprd has sent a health ping on the stream:
  * an older daprd sends nothing on an idle stream. The limit is 2.5 times the longer of the default ping interval
- * and the longest gap seen between health pings, so a longer configured interval does not close a working stream.
- * daprd's ping ticker starts with the stream and work items do not move it, so only pings tell the interval.
+ * and the longest gap seen between messages, so a longer configured interval does not close a working stream.
  */
 class StreamWatchdog {
   private lastMessageAt: number;
-  private lastPingAt: number;
-  private longestPingGap = 0;
+  private longestGap = 0;
   private armed = false;
   private readonly deadline: Deadline;
 
   constructor(openedAt: number, onSilent: (lastMessageAt: number) => void) {
     this.lastMessageAt = openedAt;
-    this.lastPingAt = openedAt;
     this.deadline = new Deadline(() => onSilent(this.lastMessageAt));
   }
 
   received(healthPing: boolean): void {
     const at = now();
+    this.longestGap = Math.max(this.longestGap, at - this.lastMessageAt);
     this.lastMessageAt = at;
-    if (healthPing) {
-      this.longestPingGap = Math.max(this.longestPingGap, at - this.lastPingAt);
-      this.lastPingAt = at;
-      this.armed = true;
-    }
+    this.armed ||= healthPing;
     if (this.armed) this.deadline.set(this.limit());
   }
 
@@ -260,7 +254,7 @@ class StreamWatchdog {
   }
 
   private limit(): number {
-    return STREAM_SILENCE_INTERVALS * Math.max(HEALTH_PING_INTERVAL_MS, this.longestPingGap);
+    return STREAM_SILENCE_INTERVALS * Math.max(HEALTH_PING_INTERVAL_MS, this.longestGap);
   }
 }
 

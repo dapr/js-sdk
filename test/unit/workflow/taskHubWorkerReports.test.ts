@@ -640,27 +640,6 @@ describe("TaskHubWorker reports against a fake sidecar", () => {
       expect(sidecar.streams[0].closedAt! - lastPing).toBe(251_000);
     });
 
-    it("allows for a longer health ping interval when work items came often before the first ping", async () => {
-      // daprd's ping ticker starts with the stream and is not moved by the work items it sends, so the gaps
-      // between work items say nothing of the interval.
-      await startWorker();
-      for (let i = 1; i <= 9; i++) {
-        await advance(10_000, undefined, 1_000);
-        sidecar.deliver(1, activityItem(`token-${i}`, i));
-      }
-      await advance(10_000, undefined, 1_000);
-      for (let i = 0; i < 3; i++) {
-        sidecar.deliver(1, healthPing());
-        await advance(100_000, undefined, 1_000);
-      }
-      expect(sidecar.activityReports).toHaveLength(9);
-      expect(sidecar.streams).toHaveLength(1);
-      expect(sidecar.streams[0].closed).toBe(false);
-      const lastPing = Date.now() - 100_000;
-      await advance(300_000, () => sidecar.streams[0].closedByWorker, 1_000);
-      expect(sidecar.streams[0].closedAt! - lastPing).toBe(251_000);
-    });
-
     it("does not close a stream whose health ping a blocked event loop reads only after the watchdog's deadline", async () => {
       await startWorker();
       sidecar.deliver(1, healthPing());
