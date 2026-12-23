@@ -11,8 +11,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { createClient, type Client, type Interceptor } from "@connectrpc/connect";
-import { createGrpcTransport } from "@connectrpc/connect-node";
+import * as http2 from "node:http2";
+import { createClient, type CallOptions, type Client, type Interceptor } from "@connectrpc/connect";
+import { createGrpcTransport, Http2SessionManager } from "@connectrpc/connect-node";
 import { create } from "@bufbuild/protobuf";
 import { EmptySchema } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -26,11 +27,15 @@ import {
   type WorkItem,
   type WorkflowRequest,
   type ActivityRequest,
+  type ActivityResponse,
   type WorkflowResponse,
   WorkflowResponseSchema,
   ActivityResponseSchema,
 } from "../../../proto/dapr/proto/durabletask/v1/orchestrator_service_pb";
-import { OrchestrationStatus } from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
+import {
+  OrchestrationStatus,
+  TaskFailureDetailsSchema,
+} from "../../../proto/dapr/proto/durabletask/v1/orchestration_pb";
 import { Registry } from "../worker/Registry";
 import { OrchestrationExecutor } from "../worker/OrchestrationExecutor";
 import { ActivityExecutor } from "../worker/ActivityExecutor";
@@ -40,12 +45,32 @@ import { IDaprSerializer } from "../../../serialization/IDaprSerializer";
 import { type GrpcChannelOptions, mapGrpcOptions } from "../../../types/workflow/WorkflowClientOption";
 import type { BinaryStoreWorkflowPayloadResolver } from "../../payloads/BinaryStoreWorkflowPayloadResolver";
 import { getOrchestrationTraceContext, runWithActivityTrace } from "../worker/WorkflowTrace";
-import { TransientWorkItemError, isRetryableRpcError } from "../worker/TransientWorkItemError";
+import { TransientWorkItemError } from "../worker/TransientWorkItemError";
 
-const COMPLETION_TIMEOUT_MS = 30_000;
-const COMPLETION_MAX_ATTEMPTS = 3;
-const COMPLETION_RETRY_BASE_MS = 500;
+// A failed report of a work item that carries a completion token is retried until REPORT_RETRY_WINDOW_MS after
+// its first attempt. No attempt starts with less than REPORT_MIN_ATTEMPT_MS of the window left.
+const REPORT_ATTEMPT_TIMEOUT_MS = 30_000;
+const REPORT_RETRY_WINDOW_MS = 60_000;
+const REPORT_MIN_ATTEMPT_MS = 500;
+const REPORT_BACKOFF_INITIAL_MS = 500;
+const REPORT_BACKOFF_MAX_MS = 5_000;
+const RECONNECT_BACKOFF_INITIAL_MS = 1_000;
+const RECONNECT_BACKOFF_MAX_MS = 30_000;
+// A stream that worked for less than this is backed off on reconnect. A stream closed because a report failed
+// counts only up to that report's first attempt, not the retries that kept it open.
+const HEALTHY_STREAM_MS = 10_000;
 const DRAIN_TIMEOUT_MS = 30_000;
+const HELLO_TIMEOUT_MS = 30_000;
+// HTTP/2 PINGs on the connection while no data arrives on it. daprd accepts one every 8s. The timeout, gRPC's
+// default, is shorter than a reconnect's hello deadline, so a hello over a dead connection fails on the PING.
+const KEEPALIVE_INTERVAL_MS = 30_000;
+const KEEPALIVE_TIMEOUT_MS = 20_000;
+// daprd 1.19 and later send a health ping on an idle work-item stream, every 30s by default. A stream on which
+// nothing has arrived for this many intervals is taken as dead.
+const HEALTH_PING_INTERVAL_MS = 30_000;
+const STREAM_SILENCE_INTERVALS = 2.5;
+// How long a Deadline waits, once it has passed, before it acts.
+const DEADLINE_GRACE_MS = 1_000;
 
 /** Stream rejections that no amount of reconnecting will fix. */
 function isDefinitiveStreamError(error: unknown): boolean {
@@ -53,6 +78,247 @@ function isDefinitiveStreamError(error: unknown): boolean {
     error instanceof ConnectError &&
     (error.code === Code.Unimplemented || error.code === Code.Unauthenticated || error.code === Code.PermissionDenied)
   );
+}
+
+/** A work-item stream. Reports of its work items are only valid while it is open. */
+interface WorkItemStream {
+  readonly controller: AbortController;
+  readonly openedAt: number;
+  /** When the stream stopped working, if the worker closed it. */
+  failedAt?: number;
+}
+
+/**
+ * A deadline that allows for a blocked event loop. While a long synchronous activity holds the loop, what arrives
+ * waits unread, and once the loop is free Node runs the timers that came due before it reads the socket. So a
+ * Deadline acts only after a second, short timer: one turn of I/O at least comes between the two, and by then
+ * whatever arrived before the deadline has been read.
+ */
+class Deadline {
+  private timer?: ReturnType<typeof setTimeout>;
+
+  constructor(private readonly onPassed: () => void) {}
+
+  /** Starts the deadline ms from now, or starts it again. */
+  set(ms: number): void {
+    this.clear();
+    this.timer = setTimeout(() => {
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        this.onPassed();
+      }, DEADLINE_GRACE_MS);
+    }, ms);
+  }
+
+  clear(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+}
+
+/**
+ * Calls the sidecar with a deadline of ms. The sidecar gets it as the call's grpc-timeout, and the worker gives
+ * up on the call through a Deadline, rather than connect's own timer, so that an answer that came in time counts.
+ */
+async function withDeadline<T>(ms: number, call: (options: CallOptions) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const deadline = new Deadline(() =>
+    controller.abort(new ConnectError("the operation timed out", Code.DeadlineExceeded)),
+  );
+  deadline.set(ms);
+  try {
+    return await call({ signal: controller.signal, headers: { "grpc-timeout": `${ms}m` } });
+  } finally {
+    deadline.clear();
+  }
+}
+
+/**
+ * connect-node's HTTP/2 session manager, with its keepalive PINGs replaced by ones that allow for a blocked event
+ * loop. connect-node closes the connection when a PING's answer is read more than pingTimeoutMs after the PING
+ * went out, though the answer may have come at once and waited unread behind a long synchronous activity.
+ */
+class KeepaliveSessionManager {
+  readonly authority: string;
+  private readonly manager: Http2SessionManager;
+  private readonly keepalives = new WeakMap<http2.Http2Session, ConnectionKeepalive>();
+
+  constructor(baseUrl: string) {
+    // Without ping options, connect-node sends no PINGs of its own.
+    this.manager = new Http2SessionManager(baseUrl);
+    this.authority = this.manager.authority;
+  }
+
+  async request(
+    method: string,
+    path: string,
+    headers: http2.OutgoingHttpHeaders,
+    options: Omit<http2.ClientSessionRequestOptions, "signal">,
+  ): Promise<http2.ClientHttp2Stream> {
+    const stream = await this.manager.request(method, path, headers, options);
+    const session = stream.session;
+    if (session) {
+      let keepalive = this.keepalives.get(session);
+      if (!keepalive) {
+        keepalive = new ConnectionKeepalive(session);
+        this.keepalives.set(session, keepalive);
+      }
+      keepalive.opened(stream);
+    }
+    return stream;
+  }
+
+  notifyResponseByteRead(stream: http2.ClientHttp2Stream): void {
+    this.manager.notifyResponseByteRead(stream);
+    if (stream.session) this.keepalives.get(stream.session)?.alive();
+  }
+}
+
+/**
+ * Sends a PING on an HTTP/2 connection with open streams once nothing has arrived on it for KEEPALIVE_INTERVAL_MS,
+ * and when a stream opens on it after it had none, and closes the connection if no answer comes within
+ * KEEPALIVE_TIMEOUT_MS.
+ */
+class ConnectionKeepalive {
+  private streams = 0;
+  private interval?: ReturnType<typeof setTimeout>;
+  private readonly timeout: Deadline;
+
+  constructor(private readonly session: http2.Http2Session) {
+    this.timeout = new Deadline(() =>
+      session.destroy(new ConnectError("PING timed out", Code.Unavailable), http2.constants.NGHTTP2_CANCEL),
+    );
+    session.once("close", () => this.stop());
+  }
+
+  opened(stream: http2.ClientHttp2Stream): void {
+    // Nothing watched the connection while it had no open streams, and it may have died meanwhile: a reconnect's
+    // hello would wait out its deadline on it. Later requests show nothing about it and start no PING.
+    if (this.streams++ === 0) this.ping();
+    stream.once("response", () => this.alive());
+    stream.once("close", () => {
+      // A PING that goes unanswered still closes the connection, open streams or not.
+      if (--this.streams === 0) clearTimeout(this.interval);
+    });
+  }
+
+  /** Something arrived on the connection, so it works. */
+  alive(): void {
+    this.stop();
+    if (this.streams > 0) this.interval = setTimeout(() => this.ping(), KEEPALIVE_INTERVAL_MS);
+  }
+
+  private ping(): void {
+    if (this.session.destroyed || this.session.closed) return;
+    this.timeout.set(KEEPALIVE_TIMEOUT_MS);
+    // Node's round trip time for the PING is not used: it includes the time the answer waited unread.
+    this.session.ping((error) => {
+      if (error === null) this.alive();
+    });
+  }
+
+  private stop(): void {
+    clearTimeout(this.interval);
+    this.interval = undefined;
+    this.timeout.clear();
+  }
+}
+
+/**
+ * Closes a work-item stream on which nothing has arrived for too long, as on a connection that went half-open
+ * behind a proxy that still answers HTTP/2 PINGs. It arms only once daprd has sent a health ping on the stream:
+ * an older daprd sends nothing on an idle stream. The limit is 2.5 times the longer of the default ping interval
+ * and the longest gap seen between messages, so a longer configured interval does not close a working stream.
+ */
+class StreamWatchdog {
+  private lastMessageAt: number;
+  private longestGap = 0;
+  private armed = false;
+  private readonly deadline: Deadline;
+
+  constructor(openedAt: number, onSilent: (lastMessageAt: number) => void) {
+    this.lastMessageAt = openedAt;
+    this.deadline = new Deadline(() => onSilent(this.lastMessageAt));
+  }
+
+  received(healthPing: boolean): void {
+    const at = now();
+    this.longestGap = Math.max(this.longestGap, at - this.lastMessageAt);
+    this.lastMessageAt = at;
+    this.armed ||= healthPing;
+    if (this.armed) this.deadline.set(this.limit());
+  }
+
+  stop(): void {
+    this.deadline.clear();
+  }
+
+  private limit(): number {
+    return STREAM_SILENCE_INTERVALS * Math.max(HEALTH_PING_INTERVAL_MS, this.longestGap);
+  }
+}
+
+/** The report of a work item's result to the sidecar. */
+interface Report {
+  readonly describe: string;
+  readonly completionToken: string;
+  readonly workflowTurn: boolean;
+  send(options: CallOptions): Promise<unknown>;
+  /** The report that fails the task with the given error instead. */
+  failTask(errorType: string, errorMessage: string): Report;
+}
+
+type ReportOutcome =
+  | { kind: "delivered" }
+  // Nothing waits for the report any more (NotFound, AlreadyExists).
+  | { kind: "dropped"; error: unknown }
+  // daprd could not tell whether it saved the workflow turn, and reruns the turn itself.
+  | { kind: "aborted"; error: unknown }
+  // The sidecar will never take this report.
+  | { kind: "rejected"; errorType: "ReportRejected" | "ResultTooLarge"; error: unknown; firstAttemptAt: number }
+  // The worker is stopping or the work item's stream closed: daprd reruns the work.
+  | { kind: "stopped"; error: unknown }
+  | { kind: "undelivered"; error: unknown; firstAttemptAt: number };
+
+function classifyReportFailure(error: unknown, workflowTurn: boolean): "dropped" | "aborted" | "rejected" | "retry" {
+  if (!(error instanceof ConnectError)) return "retry";
+  switch (error.code) {
+    case Code.NotFound:
+    case Code.AlreadyExists:
+      return "dropped";
+    case Code.InvalidArgument:
+    case Code.OutOfRange:
+      return "rejected";
+    case Code.ResourceExhausted:
+      return isMessageSizeLimit(error) ? "rejected" : "retry";
+    case Code.Aborted:
+      return workflowTurn ? "aborted" : "retry";
+    default:
+      return "retry";
+  }
+}
+
+/** gRPC's own message size limit: connect's writeMaxBytes here, or grpc-go's maximum message size in daprd. */
+function isMessageSizeLimit(error: unknown): boolean {
+  return (
+    error instanceof ConnectError &&
+    error.code === Code.ResourceExhausted &&
+    /larger than (max\b|configured writeMaxBytes)/.test(error.rawMessage)
+  );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof ConnectError ? error.message : toError(error).message;
+}
+
+/** A monotonic clock in milliseconds. */
+function now(): number {
+  return performance.now();
+}
+
+/** Randomises a delay by up to 25 percent either way. */
+function jittered(ms: number): number {
+  return ms * (0.75 + Math.random() * 0.5);
 }
 
 export class TaskHubWorker {
@@ -78,7 +344,7 @@ export class TaskHubWorker {
   // ponytail: unbounded on purpose; a queued item must never be dropped, as the
   // sidecar keeps it in flight on this stream and its workflow stalls until reconnect.
   private readonly _activityQueue: WorkItem[] = [];
-  private _workItemStreamController?: AbortController;
+  private _workItemStream?: WorkItemStream;
   private _resolveReady?: () => void;
   private _rejectReady?: (error: unknown) => void;
 
@@ -115,6 +381,8 @@ export class TaskHubWorker {
       interceptors,
       readMaxBytes: mapped.readMaxBytes ?? maxMessageSize,
       writeMaxBytes: mapped.writeMaxBytes ?? maxMessageSize,
+      // Detects a dead connection under the work-item stream, which otherwise waits for data forever.
+      sessionManager: new KeepaliveSessionManager(baseUrl),
     });
 
     this.client = createClient(TaskHubSidecarService, transport);
@@ -159,16 +427,19 @@ export class TaskHubWorker {
   }
 
   private async internalRunWorker(signal: AbortSignal): Promise<void> {
-    const BASE_DELAY_MS = 1000;
-    const MAX_DELAY_MS = 30000;
     let retryCount = 0;
     let isFirstAttempt = true;
 
     while (!signal.aborted) {
-      // Readiness is only confirmed once the sidecar has sent something on the stream.
       let streamYielded = false;
+      let stream: WorkItemStream | undefined;
       try {
-        await this.client.hello(create(EmptySchema), { signal });
+        // On startup the worker waits for a sidecar that is still starting. On a reconnect, a hello that does not
+        // answer is on a dead connection.
+        await this.client.hello(create(EmptySchema), {
+          signal,
+          timeoutMs: isFirstAttempt ? undefined : HELLO_TIMEOUT_MS,
+        });
         if (signal.aborted) return;
         // Only an unreachable sidecar on startup is fatal. Once connected,
         // stream errors (a sidecar restart) must be retried.
@@ -176,24 +447,30 @@ export class TaskHubWorker {
 
         this.logger.info("Connected to sidecar. Waiting for work items...");
 
-        const streamController = new AbortController();
-        this._workItemStreamController = streamController;
-        const stream = this.client.getWorkItems(
+        stream = { controller: new AbortController(), openedAt: now() };
+        const streamController = stream.controller;
+        this._workItemStream = stream;
+        const workItems = this.client.getWorkItems(
           create(GetWorkItemsRequestSchema, { capabilities: [WorkerCapability.HEALTH_PING] }),
           { signal: streamController.signal },
         );
         this.markReady();
 
+        const openStream = stream;
+        const watchdog = new StreamWatchdog(stream.openedAt, (lastMessageAt) => {
+          this.logger.warn(
+            `Nothing arrived on the work item stream for ${Math.round(
+              (now() - lastMessageAt) / 1000,
+            )}s; closing it to reconnect`,
+          );
+          this.closeStream(openStream, lastMessageAt);
+        });
         try {
-          for await (const workItem of stream) {
+          for await (const workItem of workItems) {
             if (signal.aborted || streamController.signal.aborted) break;
-            if (!streamYielded) {
-              streamYielded = true;
-              // Only a stream that actually delivers messages resets the backoff; otherwise a sidecar that
-              // accepts and immediately drops the stream would be hammered in a tight loop.
-              retryCount = 0;
-            }
-            // Health pings only keep the stream alive through idle proxies; they carry no work.
+            streamYielded = true;
+            watchdog.received(workItem.request.case === "healthPing");
+            // Health pings keep the stream alive through idle proxies and show it works; they carry no work.
             if (workItem.request.case === "healthPing") continue;
 
             // Workflow work items are dispatched as they arrive. Activities above the cap are
@@ -208,14 +485,17 @@ export class TaskHubWorker {
               continue;
             }
 
-            this.dispatchWorkItem(workItem, streamController);
+            this.dispatchWorkItem(workItem, stream);
           }
         } finally {
-          if (this._workItemStreamController === streamController) {
+          watchdog.stop();
+          // Reports still retrying for this stream's work items give up: daprd reruns them.
+          streamController.abort();
+          if (this._workItemStream === stream) {
             // Queued items belonged to this stream; the sidecar re-delivers them on the next one.
             this._activityQueue.length = 0;
             this._isReady = false;
-            this._workItemStreamController = undefined;
+            this._workItemStream = undefined;
           }
         }
 
@@ -224,12 +504,20 @@ export class TaskHubWorker {
           return;
         }
 
-        this.logger.warn("Stream abruptly closed, will retry the connection...");
+        if (stream.failedAt !== undefined) {
+          this.logger.warn("Closed the work item stream; reconnecting...");
+        } else {
+          this.logger.warn("Stream abruptly closed, will retry the connection...");
+        }
       } catch (err: unknown) {
         if (signal.aborted) return;
 
         const errorMsg = err instanceof ConnectError ? err.message : String(err);
-        this.logger.error(`Error on grpc stream: ${errorMsg}`);
+        if (stream?.failedAt !== undefined) {
+          this.logger.warn("Closed the work item stream; reconnecting...");
+        } else {
+          this.logger.error(`Error on grpc stream: ${errorMsg}`);
+        }
 
         if (isFirstAttempt || (!streamYielded && isDefinitiveStreamError(err))) {
           // Retrying cannot fix a rejected stream (wrong token, missing API); surface it instead of spinning.
@@ -238,14 +526,19 @@ export class TaskHubWorker {
         this.logger.info("Connection will be retried...");
       }
 
-      const delay = Math.min(BASE_DELAY_MS * Math.pow(2, retryCount), MAX_DELAY_MS);
+      // Only a stream that worked for a while resets the backoff. Otherwise a sidecar that drops the stream,
+      // or answers every report with an error, would be reconnected to in a tight loop.
+      if (stream && (stream.failedAt ?? now()) - stream.openedAt >= HEALTHY_STREAM_MS) {
+        retryCount = 0;
+      }
+      const delay = Math.min(RECONNECT_BACKOFF_INITIAL_MS * Math.pow(2, retryCount), RECONNECT_BACKOFF_MAX_MS);
       const jitter = delay * 0.5 * Math.random();
       await sleep(delay + jitter, signal);
       retryCount++;
     }
   }
 
-  private dispatchWorkItem(workItem: WorkItem, streamController: AbortController): void {
+  private dispatchWorkItem(workItem: WorkItem, stream: WorkItemStream): void {
     const requestType = workItem.request;
     if (!requestType) {
       this.logger.warn("Received work item with no request");
@@ -255,16 +548,27 @@ export class TaskHubWorker {
     if (requestType.case === "workflowRequest") {
       const req = requestType.value;
       this.logger.info(`Received "Orchestrator Request" work item with instance id '${req.instanceId}'`);
-      this.trackWorkItem(this.executeOrchestrator(req, workItem.completionToken), streamController, false);
+      this.trackWorkItem(this.executeOrchestrator(req, workItem.completionToken, stream), stream, false);
     } else if (requestType.case === "activityRequest") {
       this.logger.info(`Received "Activity Request" work item`);
-      this.trackWorkItem(this.executeActivity(requestType.value, workItem.completionToken), streamController, true);
+      this.trackWorkItem(this.executeActivity(requestType.value, workItem.completionToken, stream), stream, true);
     } else {
       this.logger.warn(`Received unknown work item type`);
     }
   }
 
-  private trackWorkItem(workPromise: Promise<void>, streamController: AbortController, activity: boolean): void {
+  /** Closes a work-item stream so that daprd reruns its work on the next one. */
+  private closeStream(stream: WorkItemStream, failedAt: number): void {
+    if (stream.controller.signal.aborted) return;
+    stream.failedAt = failedAt;
+    // Never mark a newer stream as not ready.
+    if (this._workItemStream === stream) {
+      this._isReady = false;
+    }
+    stream.controller.abort();
+  }
+
+  private trackWorkItem(workPromise: Promise<void>, stream: WorkItemStream, activity: boolean): void {
     this._activeWorkItems++;
     if (activity) {
       this._activeActivities++;
@@ -272,11 +576,8 @@ export class TaskHubWorker {
     workPromise
       .catch((err) => {
         this.logger.error("Unhandled error in work item execution:", err);
-        // Release unacknowledged work for redelivery, but never abort a newer stream.
-        if (this._workItemStreamController === streamController) {
-          this._isReady = false;
-        }
-        streamController.abort();
+        // Release unacknowledged work for redelivery.
+        this.closeStream(stream, now());
       })
       .finally(() => {
         this._activeWorkItems--;
@@ -293,13 +594,13 @@ export class TaskHubWorker {
   }
 
   private drainQueue(): void {
-    const streamController = this._workItemStreamController;
+    const stream = this._workItemStream;
     // Shutdown and failed streams leave queued items to the sidecar to re-deliver.
-    if (this._runController?.signal.aborted || !streamController || streamController.signal.aborted) return;
+    if (this._runController?.signal.aborted || !stream || stream.controller.signal.aborted) return;
     while (this._activeActivities < this._maxConcurrentActivities) {
       const queued = this._activityQueue.shift();
       if (!queued) return;
-      this.dispatchWorkItem(queued, streamController);
+      this.dispatchWorkItem(queued, stream);
     }
   }
 
@@ -309,28 +610,107 @@ export class TaskHubWorker {
   }
 
   /**
-   * Delivers a completion to the sidecar. Transient failures are retried a few times; a failure the sidecar
-   * will reproduce (e.g. an unknown instance) is logged and dropped so one bad completion cannot tear down
-   * the shared work-item stream. Retryable failures that exhaust the budget propagate and abort the stream.
+   * Reports a work item's result to the sidecar. A report the sidecar will never take fails the task instead,
+   * and one that cannot be delivered closes the work item's stream, so that daprd reruns the work on the next.
+   * replaced is set when report fails the task in place of a rejected one: the rejection, and when that report
+   * was first sent.
    */
-  private async completeWithRetry(describe: string, send: (timeoutMs: number) => Promise<unknown>): Promise<void> {
-    const signal = this._runController?.signal;
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await send(COMPLETION_TIMEOUT_MS);
+  private async deliverReport(
+    report: Report,
+    stream: WorkItemStream,
+    replaced?: { error: unknown; firstAttemptAt: number },
+  ): Promise<void> {
+    const outcome = await this.sendReport(report, stream, replaced);
+    switch (outcome.kind) {
+      case "delivered":
         return;
-      } catch (e: unknown) {
-        const error = toError(e);
-        if (!isRetryableRpcError(e)) {
-          this.logger.error(`Sidecar rejected ${describe}; dropping the completion: ${error.message}`);
+      case "dropped":
+        this.logger.warn(`Sidecar no longer expects ${report.describe}; dropping it: ${errorMessage(outcome.error)}`);
+        return;
+      case "aborted":
+        this.logger.warn(`Sidecar will rerun the turn of ${report.describe}: ${errorMessage(outcome.error)}`);
+        return;
+      case "stopped":
+        this.logger.warn(
+          `Gave up on ${report.describe}: its work item stream closed and the sidecar reruns it: ${errorMessage(
+            outcome.error,
+          )}`,
+        );
+        return;
+      case "rejected":
+        if (replaced === undefined) {
+          this.logger.error(
+            `Sidecar rejected ${report.describe}; reporting the task as failed (${outcome.errorType}): ${errorMessage(
+              outcome.error,
+            )}`,
+          );
+          const message = `The sidecar rejected the report of this task: ${errorMessage(outcome.error)}`;
+          await this.deliverReport(report.failTask(outcome.errorType, message), stream, outcome);
           return;
         }
-        if (attempt >= COMPLETION_MAX_ATTEMPTS || signal?.aborted) {
-          this.logger.error(`Failed to deliver ${describe} after ${attempt} attempt(s): ${error.message}`);
-          throw e;
+        // Nothing would report the task: rerun it rather than let the workflow wait in silence. A rejection that
+        // lasts loops at the reconnect backoff, as the stream counts as failed from the first report's attempt.
+        this.logger.warn(
+          `Sidecar rejected ${report.describe} too; closing the work item stream so the work reruns: ${errorMessage(
+            outcome.error,
+          )}`,
+        );
+        this.closeStream(stream, replaced.firstAttemptAt);
+        return;
+      case "undelivered":
+        this.logger.error(
+          `Failed to deliver ${report.describe}; closing the work item stream: ${errorMessage(outcome.error)}`,
+        );
+        // The stream counts as failed from the first attempt at the work's first report.
+        this.closeStream(stream, replaced?.firstAttemptAt ?? outcome.firstAttemptAt);
+        return;
+    }
+  }
+
+  /**
+   * Sends a report, retrying a failure with backoff while the work item's completion token lets the sidecar
+   * tell this attempt from a stale one. Without a token there is only one attempt.
+   */
+  private async sendReport(
+    report: Report,
+    stream: WorkItemStream,
+    replaced?: { error: unknown },
+  ): Promise<ReportOutcome> {
+    const runSignal = this._runController?.signal;
+    const stopped = () => runSignal?.aborted === true || stream.controller.signal.aborted;
+    // A report that fails the task in place of a rejected one is the worker's own: once the stream has closed,
+    // daprd reruns the work instead, and without a token this report could land on the rerun.
+    if (replaced !== undefined && stopped()) return { kind: "stopped", error: replaced.error };
+    // Without a token, daprd matches a report by instance (and task ID) only. Once the stream has closed, daprd
+    // reruns the work, and this report could land on another execution. stop() still drains its reports.
+    if (!report.completionToken && stream.controller.signal.aborted && runSignal?.aborted !== true) {
+      return { kind: "stopped", error: new Error("the report has no completion token to tell it from the rerun") };
+    }
+    const firstAttemptAt = now();
+    const timeLeft = () => REPORT_RETRY_WINDOW_MS - (now() - firstAttemptAt);
+    let backoff = REPORT_BACKOFF_INITIAL_MS;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        // Whole milliseconds: gRPC rejects a fractional grpc-timeout header.
+        await withDeadline(Math.floor(Math.min(REPORT_ATTEMPT_TIMEOUT_MS, timeLeft())), report.send);
+        return { kind: "delivered" };
+      } catch (error: unknown) {
+        const kind = classifyReportFailure(error, report.workflowTurn);
+        if (kind === "rejected") {
+          const errorType = isMessageSizeLimit(error) ? "ResultTooLarge" : "ReportRejected";
+          return { kind, error, errorType, firstAttemptAt };
         }
-        this.logger.warn(`Retrying ${describe} (attempt ${attempt} failed): ${error.message}`);
-        await sleep(COMPLETION_RETRY_BASE_MS * attempt, signal);
+        if (kind !== "retry") return { kind, error };
+        if (stopped()) return { kind: "stopped", error };
+        if (!report.completionToken) return { kind: "undelivered", error, firstAttemptAt };
+        const wait = jittered(backoff);
+        backoff = Math.min(backoff * 2, REPORT_BACKOFF_MAX_MS);
+        if (timeLeft() - wait < REPORT_MIN_ATTEMPT_MS) return { kind: "undelivered", error, firstAttemptAt };
+        this.logger.warn(`Retrying ${report.describe} (attempt ${attempt} failed): ${errorMessage(error)}`);
+        await sleep(wait, runSignal, stream.controller.signal);
+        if (stopped()) return { kind: "stopped", error };
+        // The sleep ends late when the event loop was blocked.
+        if (timeLeft() < REPORT_MIN_ATTEMPT_MS) return { kind: "undelivered", error, firstAttemptAt };
       }
     }
   }
@@ -368,7 +748,11 @@ export class TaskHubWorker {
     return this._patchSupport;
   }
 
-  private async executeOrchestrator(req: WorkflowRequest, completionToken: string): Promise<void> {
+  private async executeOrchestrator(
+    req: WorkflowRequest,
+    completionToken: string,
+    stream: WorkItemStream,
+  ): Promise<void> {
     const instanceId = req.instanceId;
 
     if (!instanceId) {
@@ -416,14 +800,34 @@ export class TaskHubWorker {
       });
     }
 
-    // CompleteWorkflowTask only exists in Dapr >= 1.18; older runtimes route unknown
-    // methods to the service-invocation proxy. CompleteOrchestratorTask works on all.
-    await this.completeWithRetry(`completion of instance '${instanceId}'`, (timeoutMs) =>
-      this.client.completeOrchestratorTask(res, { timeoutMs }),
-    );
+    const report = (response: WorkflowResponse): Report => ({
+      describe: `completion of instance '${instanceId}'`,
+      completionToken,
+      workflowTurn: true,
+      // CompleteWorkflowTask only exists in Dapr >= 1.18; older runtimes route unknown
+      // methods to the service-invocation proxy. CompleteOrchestratorTask works on all.
+      send: (options) => this.client.completeOrchestratorTask(response, options),
+      failTask: (errorType, errorMessage) =>
+        report(
+          create(WorkflowResponseSchema, {
+            instanceId,
+            completionToken,
+            version: res.version,
+            actions: [
+              newCompleteWorkflowAction(
+                -1,
+                OrchestrationStatus.FAILED,
+                undefined,
+                create(TaskFailureDetailsSchema, { errorType, errorMessage }),
+              ),
+            ],
+          }),
+        ),
+    });
+    await this.deliverReport(report(res), stream);
   }
 
-  private async executeActivity(req: ActivityRequest, completionToken: string): Promise<void> {
+  private async executeActivity(req: ActivityRequest, completionToken: string, stream: WorkItemStream): Promise<void> {
     const instanceId = req.workflowInstance?.instanceId;
 
     if (!instanceId) {
@@ -451,10 +855,22 @@ export class TaskHubWorker {
       res.failureDetails = newFailureDetails(error);
     }
 
-    await this.completeWithRetry(
-      `activity response for '${req.name}#${req.taskId}' of orchestration ID '${instanceId}'`,
-      (timeoutMs) => this.client.completeActivityTask(res, { timeoutMs }),
-    );
+    const report = (response: ActivityResponse): Report => ({
+      describe: `activity response for '${req.name}#${req.taskId}' of orchestration ID '${instanceId}'`,
+      completionToken,
+      workflowTurn: false,
+      send: (options) => this.client.completeActivityTask(response, options),
+      failTask: (errorType, errorMessage) =>
+        report(
+          create(ActivityResponseSchema, {
+            instanceId,
+            taskId: req.taskId,
+            completionToken,
+            failureDetails: create(TaskFailureDetailsSchema, { errorType, errorMessage }),
+          }),
+        ),
+    });
+    await this.deliverReport(report(res), stream);
   }
 
   async stop(): Promise<void> {
@@ -477,7 +893,7 @@ export class TaskHubWorker {
     this._rejectReady?.(new Error("The worker stopped before becoming ready."));
     this._resolveReady = undefined;
     this._rejectReady = undefined;
-    this._workItemStreamController?.abort();
+    this._workItemStream?.controller.abort();
 
     if (this._activeWorkItems > 0) {
       this.logger.debug(`Waiting for ${this._activeWorkItems} active work item(s) to complete before shutdown...`);
@@ -501,18 +917,19 @@ export class TaskHubWorker {
   }
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+/** Waits for ms, or until any of the signals aborts. */
+function sleep(ms: number, ...signals: (AbortSignal | undefined)[]): Promise<void> {
   return new Promise((resolve) => {
-    if (signal?.aborted) {
+    if (signals.some((signal) => signal?.aborted)) {
       resolve();
       return;
     }
     const finish = () => {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", finish);
+      for (const signal of signals) signal?.removeEventListener("abort", finish);
       resolve();
     };
     const timer = setTimeout(finish, ms);
-    signal?.addEventListener("abort", finish, { once: true });
+    for (const signal of signals) signal?.addEventListener("abort", finish, { once: true });
   });
 }

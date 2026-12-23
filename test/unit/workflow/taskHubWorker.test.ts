@@ -330,12 +330,7 @@ describe("TaskHubWorker work-item dispatch", () => {
       (_request: unknown, options: { signal: AbortSignal }): AsyncGenerator<WorkItem> =>
         streams[getWorkItems.mock.calls.length - 1].iterate(options.signal),
     );
-    const complete = jest
-      .fn()
-      .mockRejectedValueOnce(new Error("response unavailable"))
-      .mockRejectedValueOnce(new Error("response unavailable"))
-      .mockRejectedValueOnce(new Error("response unavailable"))
-      .mockResolvedValue({});
+    const complete = jest.fn().mockRejectedValueOnce(new Error("response unavailable")).mockResolvedValue({});
     const execute = jest.fn(() => ({ result: true }));
     worker.registry.addNamedActivity("activity", execute);
     worker.registry.addNamedOrchestrator("workflow", execute);
@@ -361,26 +356,20 @@ describe("TaskHubWorker work-item dispatch", () => {
       await worker.start();
       streams[0].push(item);
       await settle();
+      // Without a completion token there is one attempt, then the stream closes so the sidecar reruns the work.
       expect(complete).toHaveBeenCalledTimes(1);
-      // The stream survives while the completion is still being retried.
-      expect(getWorkItems.mock.calls[0][1].signal.aborted).toBe(false);
-      await jest.advanceTimersByTimeAsync(500);
-      expect(complete).toHaveBeenCalledTimes(2);
-      await jest.advanceTimersByTimeAsync(1000);
-      await settle();
-      expect(complete).toHaveBeenCalledTimes(3);
       expect(getWorkItems.mock.calls[0][1].signal.aborted).toBe(true);
       expect(worker.isReady).toBe(false);
       await jest.advanceTimersByTimeAsync(1500);
       expect(getWorkItems).toHaveBeenCalledTimes(2);
       streams[1].push({ ...item, completionToken: "redelivery-token" });
       await settle();
-      expect(complete).toHaveBeenCalledTimes(4);
-      expect(complete.mock.calls[3][0]).toMatchObject({ completionToken: "redelivery-token" });
+      expect(complete).toHaveBeenCalledTimes(2);
+      expect(complete.mock.calls[1][0]).toMatchObject({ completionToken: "redelivery-token" });
       if (kind === "activity") {
-        expect(complete.mock.calls[3][0]).toMatchObject({ result: '{"result":true}' });
+        expect(complete.mock.calls[1][0]).toMatchObject({ result: '{"result":true}' });
       } else {
-        expect(complete.mock.calls[3][0].actions[0].workflowActionType.value).toMatchObject({
+        expect(complete.mock.calls[1][0].actions[0].workflowActionType.value).toMatchObject({
           result: '{"result":true}',
         });
       }
@@ -426,10 +415,9 @@ describe("TaskHubWorker work-item dispatch", () => {
       expect(getWorkItems).toHaveBeenCalledTimes(2);
       rejectCompletion(new Error("late response failure"));
       await settle();
-      // Exhaust the completion retries so the old work item gives up entirely.
       await jest.advanceTimersByTimeAsync(1500);
       await settle();
-      expect(completeActivityTask).toHaveBeenCalledTimes(3);
+      expect(completeActivityTask).toHaveBeenCalledTimes(1);
       expect(getWorkItems.mock.calls[1][1].signal.aborted).toBe(false);
       expect(worker.isReady).toBe(true);
       await worker.stop();
@@ -457,11 +445,12 @@ describe("TaskHubWorker work-item dispatch", () => {
     worker.registry.addNamedActivity("activity", () => "result");
     try {
       await worker.start();
-      stream.push(activityItem(1));
+      stream.push({ ...activityItem(1), completionToken: "token" });
       await settle();
       expect(completeActivityTask).toHaveBeenCalledTimes(1);
-      expect(completeActivityTask.mock.calls[0][1]).toMatchObject({ timeoutMs: 30_000 });
-      await jest.advanceTimersByTimeAsync(500);
+      expect(completeActivityTask.mock.calls[0][1]).toMatchObject({ headers: { "grpc-timeout": "30000m" } });
+      // The first retry waits 0.5s, give or take 25 percent.
+      await jest.advanceTimersByTimeAsync(625);
       await settle();
       expect(completeActivityTask).toHaveBeenCalledTimes(2);
       expect(getWorkItems).toHaveBeenCalledTimes(1);
@@ -473,8 +462,8 @@ describe("TaskHubWorker work-item dispatch", () => {
     }
   });
 
-  it.each([Code.NotFound, Code.InvalidArgument, Code.FailedPrecondition])(
-    "drops a completion the sidecar definitively rejects (%s) without aborting the stream",
+  it.each([Code.NotFound, Code.AlreadyExists])(
+    "drops a completion nothing waits for any more (%s) without aborting the stream",
     async (code) => {
       const worker = new TaskHubWorker("localhost:50001");
       const stream = new FakeWorkItemStream();
