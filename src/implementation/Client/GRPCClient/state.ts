@@ -195,8 +195,15 @@ export default class GRPCClientState implements IClientState {
         value:
           this.client.options.serializer && o.operation === "upsert"
             ? Buffer.from(JSON.stringify(serializeJsonValue(o.request.value, this.client.options.serializer)), "utf-8")
-            : Buffer.from(o.request.value || "", "utf-8"),
-        etag: o.request.etag ? create(EtagSchema, { value: o.request.etag.toString() }) : undefined,
+            : Buffer.from(
+                o.request.value === undefined
+                  ? ""
+                  : typeof o.request.value === "object"
+                  ? JSON.stringify(o.request.value)
+                  : o.request.value.toString(),
+                "utf-8",
+              ),
+        etag: o.request.etag ? create(EtagSchema, { value: o.request.etag.value }) : undefined,
         options: this._configureStateOptions(o.request?.options),
       });
 
