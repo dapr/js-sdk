@@ -93,6 +93,10 @@ export class GrpcEndpoint extends Endpoint {
       throw new Error(`The tls query parameter is not supported for http(s) endpoints: '${parsedUrl.search}'`);
     }
 
+    if (params.has("tls") && parsedUrl.protocol === "grpcs:" && params.get("tls")?.toLowerCase() !== "true") {
+      throw new Error(`The grpcs scheme requires TLS and conflicts with the query parameter: '${parsedUrl.search}'`);
+    }
+
     params.delete("tls");
     if (Array.from(params.keys()).length > 0) {
       throw new Error(`Query parameters are not supported for gRPC endpoints: '${parsedUrl.search}'`);
@@ -104,7 +108,7 @@ export class GrpcEndpoint extends Endpoint {
     const tlsStr = params.get("tls") || "";
     this._tls = tlsStr.toLowerCase() === "true";
 
-    if (parsedUrl.protocol == "https:") {
+    if (parsedUrl.protocol === "https:" || parsedUrl.protocol === "grpcs:") {
       this._tls = true;
     }
   }
@@ -125,9 +129,12 @@ export class GrpcEndpoint extends Endpoint {
     }
 
     const scheme = parsedUrl.protocol.slice(0, -1); // Remove trailing ':'
-    if (scheme === "http" || scheme === "https") {
+    if (["http", "https", "grpc", "grpcs"].includes(scheme)) {
+      // These only select whether TLS is used, they are not gRPC name resolution schemes
       this._scheme = URIParseConfig.DEFAULT_SCHEME_GRPC;
-      console.warn("http and https schemes are deprecated, use grpc or grpcs instead");
+      if (scheme === "http" || scheme === "https") {
+        console.warn("http and https schemes are deprecated, use grpc or grpcs instead");
+      }
       return;
     }
 

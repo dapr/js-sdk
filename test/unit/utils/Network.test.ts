@@ -146,6 +146,26 @@ describe("Client.util", () => {
       },
       { url: "https://myhost:443?tls=false", error: true },
       { url: "https://myhost:443?tls=true", error: true },
+      // Scheme = grpc and grpcs
+      {
+        url: "grpc://myhost:5000",
+        error: false,
+        secure: false,
+        scheme: "",
+        host: "myhost",
+        port: 5000,
+        endpoint: "dns:myhost:5000",
+      },
+      {
+        url: "grpcs://myhost:5000",
+        error: false,
+        secure: true,
+        scheme: "",
+        host: "myhost",
+        port: 5000,
+        endpoint: "dns:myhost:5000",
+      },
+      { url: "grpcs://myhost:5000?tls=false", error: true },
       // Scheme = dns
       {
         url: "dns:myhost",
