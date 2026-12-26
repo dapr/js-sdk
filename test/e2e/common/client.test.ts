@@ -1143,5 +1143,27 @@ describe("common/client/grpc", () => {
       expect(resTransactionDelete).toEqual("");
       expect(resTransactionUpsert).toEqual("my-new-data-1");
     });
+
+    it("should be able to set a ttl on a transaction operation", async () => {
+      await client.state.transaction(stateStoreName, [
+        {
+          operation: "upsert",
+          request: {
+            key: "key-1",
+            value: "value-1",
+            metadata: {
+              ttlInSeconds: "1",
+            },
+          },
+        },
+      ]);
+
+      expect(await client.state.get(stateStoreName, "key-1")).toEqual("value-1");
+
+      // wait for the ttl to expire
+      await sleep(1500);
+
+      expect(await client.state.get(stateStoreName, "key-1")).toEqual("");
+    });
   });
 });
