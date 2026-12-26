@@ -132,9 +132,9 @@ export class GrpcEndpoint extends Endpoint {
     if (["http", "https", "grpc", "grpcs"].includes(scheme)) {
       // These only select whether TLS is used, they are not gRPC name resolution schemes
       this._scheme = URIParseConfig.DEFAULT_SCHEME_GRPC;
-      console.warn(
-        `The ${scheme} scheme is deprecated for gRPC endpoints, use myhost?tls=false or myhost?tls=true instead`,
-      );
+      if (scheme === "http" || scheme === "https") {
+        console.warn("http and https schemes are deprecated, use grpc or grpcs instead");
+      }
       return;
     }
 

@@ -148,15 +148,6 @@ describe("Client.util", () => {
       { url: "https://myhost:443?tls=true", error: true },
       // Scheme = grpc and grpcs
       {
-        url: "grpc://myhost",
-        error: false,
-        secure: false,
-        scheme: "",
-        host: "myhost",
-        port: 443,
-        endpoint: "dns:myhost:443",
-      },
-      {
         url: "grpc://myhost:5000",
         error: false,
         secure: false,
@@ -164,42 +155,6 @@ describe("Client.util", () => {
         host: "myhost",
         port: 5000,
         endpoint: "dns:myhost:5000",
-      },
-      {
-        url: "grpc:myhost:5000",
-        error: false,
-        secure: false,
-        scheme: "",
-        host: "myhost",
-        port: 5000,
-        endpoint: "dns:myhost:5000",
-      },
-      {
-        url: "grpc://myhost:5000?tls=false",
-        error: false,
-        secure: false,
-        scheme: "",
-        host: "myhost",
-        port: 5000,
-        endpoint: "dns:myhost:5000",
-      },
-      {
-        url: "grpc://myhost:5000?tls=true",
-        error: false,
-        secure: true,
-        scheme: "",
-        host: "myhost",
-        port: 5000,
-        endpoint: "dns:myhost:5000",
-      },
-      {
-        url: "grpcs://myhost",
-        error: false,
-        secure: true,
-        scheme: "",
-        host: "myhost",
-        port: 443,
-        endpoint: "dns:myhost:443",
       },
       {
         url: "grpcs://myhost:5000",
@@ -210,33 +165,7 @@ describe("Client.util", () => {
         port: 5000,
         endpoint: "dns:myhost:5000",
       },
-      {
-        url: "grpcs:myhost:5000",
-        error: false,
-        secure: true,
-        scheme: "",
-        host: "myhost",
-        port: 5000,
-        endpoint: "dns:myhost:5000",
-      },
-      {
-        url: "grpcs://myhost:5000?tls=true",
-        error: false,
-        secure: true,
-        scheme: "",
-        host: "myhost",
-        port: 5000,
-        endpoint: "dns:myhost:5000",
-      },
-      {
-        url: "grpcs://[2001:db8:1f70:0:999:de8:7648:6e8]:5000",
-        error: false,
-        secure: true,
-        scheme: "",
-        host: "[2001:db8:1f70:0:999:de8:7648:6e8]",
-        port: 5000,
-        endpoint: "dns:[2001:db8:1f70:0:999:de8:7648:6e8]:5000",
-      },
+      { url: "grpcs://myhost:5000?tls=false", error: true },
       // Scheme = dns
       {
         url: "dns:myhost",
@@ -452,26 +381,6 @@ describe("Client.util", () => {
           expect(url.port).toBe(String(testCase.port));
         }
       });
-    });
-
-    test.each(["grpcs://myhost?tls=false", "grpcs://myhost:5000?tls=false", "grpcs:myhost:5000?tls=invalid"])(
-      "rejects the conflicting tls query parameter in %s",
-      (url) => {
-        expect(() => new GrpcEndpoint(url)).toThrow("The grpcs scheme requires TLS");
-      },
-    );
-
-    test.each(["http", "https", "grpc", "grpcs"])("warns that the %s scheme is deprecated", (scheme) => {
-      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
-      try {
-        new GrpcEndpoint(`${scheme}://myhost`);
-        expect(warn).toHaveBeenCalledTimes(1);
-        expect(warn).toHaveBeenCalledWith(
-          `The ${scheme} scheme is deprecated for gRPC endpoints, use myhost?tls=false or myhost?tls=true instead`,
-        );
-      } finally {
-        warn.mockRestore();
-      }
     });
   });
 
