@@ -20,6 +20,8 @@ import { CustomSerializer } from "../../../fixtures/CustomSerializer";
 const mockClient = {
   deleteBulkState: jest.fn(),
   deleteState: jest.fn(),
+  executeStateTransaction: jest.fn(),
+  getState: jest.fn(),
 };
 jest.mock("node-fetch", () => ({
   ...jest.requireActual("node-fetch"),
@@ -199,3 +201,43 @@ describe.each([CommunicationProtocolEnum.HTTP, CommunicationProtocolEnum.GRPC])(
     }
   },
 );
+
+describe("grpc state metadata", () => {
+  let client: DaprClient;
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    client = new DaprClient({ communicationProtocol: CommunicationProtocolEnum.GRPC });
+    client.daprClient.setIsInitialized(true);
+    mockClient.getState.mockResolvedValue({ data: new Uint8Array(0) });
+  });
+  afterEach(async () => {
+    await client.stop();
+  });
+
+  it("passes metadata for get, delete, and transaction operations", async () => {
+    const metadata = { partitionKey: "p" };
+    await client.state.get("store", "key", { metadata });
+    await client.state.delete("store", "key", {
+      consistency: StateConsistencyEnum.CONSISTENCY_STRONG,
+      concurrency: StateConcurrencyEnum.CONCURRENCY_FIRST_WRITE,
+      etag: undefined,
+      metadata,
+    });
+    await client.state.transaction("store", [{ operation: "upsert", request: { key: "key", value: "v", metadata } }]);
+
+    expect(mockClient.getState.mock.calls[0][0].metadata).toEqual(metadata);
+    expect(mockClient.deleteState.mock.calls[0][0].metadata).toEqual(metadata);
+    expect(mockClient.executeStateTransaction.mock.calls[0][0].operations[0].request.metadata).toEqual(metadata);
+  });
+
+  it("sends an empty map without metadata", async () => {
+    await client.state.get("store", "key");
+    await client.state.delete("store", "key");
+    await client.state.transaction("store", [{ operation: "delete", request: { key: "key" } }]);
+
+    expect(mockClient.getState.mock.calls[0][0].metadata).toEqual({});
+    expect(mockClient.deleteState.mock.calls[0][0].metadata).toEqual({});
+    expect(mockClient.executeStateTransaction.mock.calls[0][0].operations[0].request.metadata).toEqual({});
+  });
+});

@@ -91,6 +91,7 @@ export default class GRPCClientState implements IClientState {
         storeName,
         key,
         consistency: options?.consistency as any,
+        metadata: options?.metadata ?? {},
       }),
     );
 
@@ -156,6 +157,7 @@ export default class GRPCClientState implements IClientState {
         key,
         etag: options?.etag ? create(EtagSchema, { value: options.etag }) : undefined,
         options: this._configureStateOptions(options),
+        metadata: options?.metadata ?? {},
       }),
     );
 
@@ -198,6 +200,7 @@ export default class GRPCClientState implements IClientState {
             : Buffer.from(o.request.value || "", "utf-8"),
         etag: o.request.etag ? create(EtagSchema, { value: o.request.etag.toString() }) : undefined,
         options: this._configureStateOptions(o.request?.options),
+        metadata: o.request.metadata ?? {},
       });
 
       return create(TransactionalStateOperationSchema, {
