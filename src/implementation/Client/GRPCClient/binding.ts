@@ -88,7 +88,7 @@ export default class GRPCClientBinding implements IClientBinding {
   async send(bindingName: string, operation: string, data: any, metadata: KeyValueType = {}): Promise<object> {
     const req: any = { name: bindingName, operation, metadata: metadata ?? {} };
 
-    if (data) {
+    if (data !== undefined && data !== null) {
       const serialized = SerializerUtil.serializeGrpc(data);
       req.data = serialized.serializedData;
     }

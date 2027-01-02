@@ -43,16 +43,31 @@ describe("grpc/binding", () => {
       expect(binding.metadata).toEqual({ mKey: "mValue" });
     });
 
-    it("should skip data when it's not present", async () => {
+    it.each([false, 0])("should preserve falsy binding payload %p", async (data) => {
       const requests: InvokeBindingRequest[] = [];
       const grpcClientBinding = new GRPCClientBinding(getMockClient(requests));
-      await grpcClientBinding.send("my-binding", "create", undefined, { mKey: "mValue" });
+      await grpcClientBinding.send("my-binding", "create", data);
+      expect(requests[0].data).toStrictEqual(Buffer.from(String(data)));
+    });
+
+    it("should serialize an empty string as zero bytes", async () => {
+      const requests: InvokeBindingRequest[] = [];
+      const grpcClientBinding = new GRPCClientBinding(getMockClient(requests));
+      await grpcClientBinding.send("my-binding", "create", "");
+      expect(requests[0].data.byteLength).toBe(0);
+    });
+
+    it.each([undefined, null])("should skip absent data %p", async (data) => {
+      const requests: InvokeBindingRequest[] = [];
+      const grpcClientBinding = new GRPCClientBinding(getMockClient(requests));
+      await grpcClientBinding.send("my-binding", "create", data, { mKey: "mValue" });
 
       // Check the request
       expect(requests.length).toBe(1);
       const binding = requests[0];
       expect(binding.name).toBe("my-binding");
       expect(binding.operation).toBe("create");
+      expect(binding.data.byteLength).toBe(0);
       expect(binding.metadata).toEqual({ mKey: "mValue" });
     });
   });
